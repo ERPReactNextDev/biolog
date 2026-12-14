@@ -39,8 +39,7 @@ export async function POST(req: Request) {
 
   try {
     if (scope === "me") {
-      const { error } = await supabaseAdmin
-        .from("message_hidden")
+      const { error } = await (supabaseAdmin.from("message_hidden") as any)
         .upsert(
           { message_id, user_id },
           { onConflict: "message_id,user_id", ignoreDuplicates: true }

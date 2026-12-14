@@ -408,6 +408,30 @@ export function LoginForm({
     }
   }, []);
 
+  /* Warm the planner bundle while the user is still typing credentials, so
+     the post-login navigation doesn't pay the route compile/chunk cost. */
+  useEffect(() => {
+    router.prefetch("/activity-planner");
+  }, [router]);
+
+  /* Single exit point for every successful login. Flags the session as fresh
+     so ProtectedPageWrapper can skip its blocking /api/check-session
+     round-trip, and prefetches the route while the toast is still visible. */
+  const goToPlanner = useCallback(
+    (userId: string, delayMs = 400) => {
+      try {
+        sessionStorage.setItem("acculog_fresh_login", "1");
+      } catch {
+        /* private mode — wrapper falls back to the normal session check */
+      }
+      router.prefetch("/activity-planner");
+      setTimeout(() => {
+        router.push(`/activity-planner?id=${encodeURIComponent(userId)}`);
+      }, delayMs);
+    },
+    [router]
+  );
+
   const toggleRemember = (next: boolean) => {
     setRememberMe(next);
     if (next) {
@@ -504,9 +528,7 @@ export function LoginForm({
             await setOfflineSession(offlineResult.userId);
           } catch { /* silent */ }
           toast.success("Offline login â€” using cached credentials.");
-          setTimeout(() => {
-            router.push(`/activity-planner?id=${encodeURIComponent(offlineResult.userId)}`);
-          }, 600);
+          goToPlanner(offlineResult.userId, 300);
         } else {
           toast.error("You are offline and these credentials are not cached.");
         }
@@ -568,9 +590,7 @@ export function LoginForm({
               : "Login successful! (Offline cache unavailable on this device)"
           );
           console.log("[LoginForm] About to redirect to activity-planner...");
-          setTimeout(() => {
-            router.push(`/activity-planner?id=${encodeURIComponent(result.userId)}`);
-          }, 800);
+          goToPlanner(result.userId, 450);
         } else {
           toast.error(result.message || "Login failed!");
         }
@@ -596,9 +616,7 @@ export function LoginForm({
               await setOfflineSession(offlineResult.userId);
             } catch { /* silent */ }
             toast.success("Offline login â€” using cached credentials.");
-            setTimeout(() => {
-              router.push(`/activity-planner?id=${encodeURIComponent(offlineResult.userId)}`);
-            }, 600);
+            goToPlanner(offlineResult.userId, 300);
             return;
           }
         } catch { /* silent */ }
@@ -607,7 +625,7 @@ export function LoginForm({
         setLoading(false);
       }
     },
-    [Email, Password, otp, router]
+    [Email, Password, otp, router, goToPlanner]
   );
 
   const handleBiometricLogin = useCallback(async () => {
@@ -650,9 +668,7 @@ export function LoginForm({
         const { setOfflineSession } = await import("@/lib/offline-auth");
         await setOfflineSession(result.userId).catch(() => {});
         toast.success("Biometric login successful!");
-        setTimeout(() => {
-          router.push(`/activity-planner?id=${encodeURIComponent(result.userId)}`);
-        }, 800);
+        goToPlanner(result.userId, 450);
       } else {
         toast.error(result.message || "Biometric login failed!");
       }
@@ -662,7 +678,7 @@ export function LoginForm({
     } finally {
       setBiometricLoading(false);
     }
-  }, [router]);
+  }, [router, goToPlanner]);
 
   return (
     <>

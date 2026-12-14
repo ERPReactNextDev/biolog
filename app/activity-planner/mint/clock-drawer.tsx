@@ -16,7 +16,6 @@ import dynamic from "next/dynamic";
 import { AlertTriangle, Check, LogIn, LogOut, MapPin, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { MintButton, MintDrawer, MintLabel, MintPill } from "@/components/mint";
-import Camera from "@/components/camera";
 import { enqueuePendingLog } from "@/lib/offline-store";
 import { uploadToCloudinary } from "@/lib/cloudinary";
 import { compressImage } from "@/lib/image-compress";
@@ -29,6 +28,10 @@ import { computeLate, isShiftLog, nextClockAction, type ActivityLog, type UserDe
 const ManualLocationPicker = dynamic(() => import("@/components/manual-location-picker"), {
   ssr: false,
 });
+
+// face-api.js is heavy — keep it out of the planner's initial bundle. The
+// drawer only mounts this when it is actually opened.
+const Camera = dynamic(() => import("@/components/camera"), { ssr: false });
 
 type Status = "Login" | "Logout";
 

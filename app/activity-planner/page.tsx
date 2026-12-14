@@ -30,7 +30,7 @@ import { MessagesScreen } from "./mint/messages";
 import { CalendarScreen } from "./mint/calendar";
 import { ReportsScreen } from "./mint/reports";
 import { ProfileScreen } from "./mint/profile";
-import { SiteVisitSheet, type SiteVisitPayload } from "./mint/site-visit-sheet";
+import type { SiteVisitPayload } from "./mint/site-visit-sheet";
 import { ClockDrawer } from "./mint/clock-drawer";
 import { BottomNav, LocationFab } from "./mint/shell";
 import { MeetingDetailsSheet, CreateMeetingSheet } from "./mint/meetings";
@@ -56,6 +56,10 @@ const NavigateSheet = dynamic(
   () => import("./mint/navigate-sheet").then((m) => m.NavigateSheet),
   { ssr: false }
 );
+const SiteVisitSheet = dynamic(
+  () => import("./mint/site-visit-sheet").then((m) => m.SiteVisitSheet),
+  { ssr: false }
+);
 
 function ActivityPlanner() {
   const data = useActivityData();
@@ -71,6 +75,44 @@ function ActivityPlanner() {
   const [attendMeeting, setAttendMeeting] = useState<Meeting | null>(null);
   /* Meeting being navigated to — drives the live map sheet. */
   const [navigateMeeting, setNavigateMeeting] = useState<Meeting | null>(null);
+
+  /* The heavy dialogs below are code-split, but next/dynamic still fetches a
+     chunk the moment it is RENDERED — and they all render unconditionally, so
+     the attendance forms, dashboard dialog, navigate map and face-api camera
+     were downloading on first paint even though every one starts closed.
+     Latch them instead: nothing loads until first opened, and once opened it
+     stays mounted so close animations and inner state survive. */
+  const [lazyReady, setLazyReady] = React.useState({
+    attendance: false,
+    sales: false,
+    dialog: false,
+    navigate: false,
+    siteVisit: false,
+  });
+
+  React.useEffect(() => {
+    setLazyReady((p) => ({
+      attendance: p.attendance || attendanceOpen,
+      sales: p.sales || salesVisitOpen,
+      dialog: p.dialog || data.dialogOpen,
+      navigate: p.navigate || !!navigateMeeting,
+      siteVisit: p.siteVisit || siteVisitOpen,
+    }));
+  }, [attendanceOpen, salesVisitOpen, data.dialogOpen, navigateMeeting, siteVisitOpen]);
+
+  /* Once the first paint is done, warm the lazy chunks in the background so
+     the first tap on Clock In / a meeting doesn't pay the fetch cost. */
+  React.useEffect(() => {
+    if (!booted) return;
+    const t = setTimeout(() => {
+      void import("@/components/CreateAttendance");
+      void import("@/components/CreateSalesAttenance");
+      void import("@/components/dashboard-dialog");
+      void import("./mint/navigate-sheet");
+      void import("@/components/camera");
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [booted]);
 
   // Form state for the existing attendance dialogs (kept so their internal
   // photo / GPS / face flows continue to work unchanged).
@@ -406,13 +448,15 @@ function ActivityPlanner() {
           Client Type picker, so it is not a valid standard-attendance screen.
           Left mounted-but-closed so nothing else that depends on it breaks;
           safe to delete once you confirm the two drawers cover the flow. */}
-      <SiteVisitSheet
-        open={false}
-        onClose={() => setSiteVisitOpen(false)}
-        onSubmit={submitSiteVisit}
-        visitCountToday={data.todayVisits.length}
-        suggestedAction={nextVisitAction(data.todayLogs)}
-      />
+      {lazyReady.siteVisit && (
+        <SiteVisitSheet
+          open={siteVisitOpen}
+          onClose={() => setSiteVisitOpen(false)}
+          onSubmit={submitSiteVisit}
+          visitCountToday={data.todayVisits.length}
+          suggestedAction={nextVisitAction(data.todayLogs)}
+        />
+      )}
 
       {/* ── Offline queue ──────────────────────────────────────────────────── */}
       <OfflineQueueSheet
@@ -425,6 +469,7 @@ function ActivityPlanner() {
       />
 
       {/* ── Existing attendance / site-visit dialogs ───────────────────────── */}
+      {lazyReady.attendance && (
       <CreateAttendance
         open={attendanceOpen}
         onOpenChangeAction={setAttendanceOpen}
@@ -441,7 +486,9 @@ function ActivityPlanner() {
         fetchAccountAction={data.refresh}
         setFormAction={() => {}}
       />
+      )}
 
+      {lazyReady.sales && (
       <CreateSalesAttendance
         open={salesDrawerVisible}
         onOpenChangeAction={(o) => {
@@ -473,6 +520,7 @@ function ActivityPlanner() {
         setFormAction={setSalesForm as any}
         canLookupClients={drawerCfg?.canLookupClients ?? true}
       />
+      )}
 
       {/* ── Meetings ───────────────────────────────────────────────────────── */}
       <MeetingDetailsSheet
@@ -487,12 +535,14 @@ function ActivityPlanner() {
         }}
       />
 
+      {lazyReady.navigate && (
       <NavigateSheet
         open={!!navigateMeeting}
         meeting={navigateMeeting}
         onClose={() => setNavigateMeeting(null)}
         onAttend={salesDrawer ? logVisitFromNav : undefined}
       />
+      )}
 
       <CreateMeetingSheet
         open={createMeetingOpen}
@@ -502,6 +552,7 @@ function ActivityPlanner() {
       />
 
       {/* ── Log detail ─────────────────────────────────────────────────────── */}
+      {lazyReady.dialog && (
       <ActivityDialog
         open={data.dialogOpen}
         onOpenChange={(o: boolean) => {
@@ -511,6 +562,7 @@ function ActivityPlanner() {
         selectedEvent={data.selectedEvent}
         usersMap={data.usersMap}
       />
+      )}
 
       {/* ── Face registration ──────────────────────────────────────────────── */}
       <Dialog open={data.faceRegisterOpen} onOpenChange={data.setFaceRegisterOpen}>

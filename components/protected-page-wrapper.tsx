@@ -96,9 +96,47 @@ export default function ProtectedPageWrapper({ children }: { children: React.Rea
     }
   }, [router]);
 
+  /* Post-login verification that must NOT hold the splash. The session was
+     just created by /api/login, so blocking render on another round-trip is
+     pure latency; we render immediately and only bounce to /Login if the
+     server gives a definitive auth failure. Timeouts/network errors are
+     ignored — the app's own offline-session fallback covers those. */
+  const verifyQuietly = useCallback(async () => {
+    try {
+      const deviceId = localStorage.getItem("deviceId") || "";
+      const res = await fetchWithTimeout(
+        "/api/check-session",
+        { headers: { "x-device-id": deviceId } },
+        SESSION_TIMEOUT_MS
+      );
+      if (res.status !== 200) {
+        try {
+          const { clearOfflineSession } = await import("@/lib/offline-auth");
+          await clearOfflineSession();
+        } catch { /* silent */ }
+        router.push("/Login");
+      }
+    } catch {
+      /* unreachable/timeout right after login — stay on the app */
+    }
+  }, [router]);
+
   useEffect(() => {
+    /* Fresh from login? Skip the blocking session check entirely. */
+    let fresh = false;
+    try {
+      fresh = sessionStorage.getItem("acculog_fresh_login") === "1";
+      if (fresh) sessionStorage.removeItem("acculog_fresh_login");
+    } catch {
+      /* sessionStorage unavailable — normal path */
+    }
+    if (fresh) {
+      setLoading(false);
+      void verifyQuietly();
+      return;
+    }
     checkSession();
-  }, [checkSession, attempt]);
+  }, [checkSession, attempt, verifyQuietly]);
 
   useEffect(() => {
     // Apply theme — gracefully skip if offline

@@ -1,11 +1,23 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
-const supabaseAdmin = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!,
-  { auth: { persistSession: false, autoRefreshToken: false } }
-);
+// Lazy service-role client — created on first use so missing env vars don't
+// crash the build (route modules are evaluated during page-data collection).
+let _supabaseAdmin: ReturnType<typeof createClient> | null = null;
+const supabaseAdmin = new Proxy({} as ReturnType<typeof createClient>, {
+  get(_t, prop) {
+    if (!_supabaseAdmin) {
+      const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+      if (!url || !key) {
+        throw new Error("Supabase env vars (NEXT_PUBLIC_SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY) are not configured");
+      }
+      _supabaseAdmin = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+    }
+    const value = Reflect.get(_supabaseAdmin, prop);
+    return typeof value === "function" ? value.bind(_supabaseAdmin) : value;
+  },
+});
 
 // POST /api/messages - Send a message (text or file)
 export async function POST(req: Request) {

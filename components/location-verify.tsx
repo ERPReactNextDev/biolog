@@ -102,14 +102,21 @@ const LocationVerify = forwardRef<LocationVerifyHandle, LocationVerifyProps>(
        lifting that through a callback would be the only alternative. */
     const fixRef = useRef<GeoFix | null>(null);
     const addressRef = useRef<string>("");
+    const lastDetectedSiteRef = useRef<string | null>(null);
 
     const accentInk = accent === "clay" ? "var(--clay-ink)" : "var(--mint-strong)";
     const accentSoft = accent === "clay" ? "var(--clay-soft)" : "var(--mint-soft)";
 
     /* ── Detect ──────────────────────────────────────────────────────────
        Re-runs on open and when the target client changes, because the fence
-       depends on the client. */
-    const detect = useCallback(async () => {
+       depends on the client. However, if we already have a valid location,
+       don't re-detect to avoid continuous loading. */
+    const detect = useCallback(async (forceRedetect = false) => {
+      // If we already have a valid fix and address, don't re-detect unless forced
+      if (!forceRedetect && fixRef.current && addressRef.current) {
+        return;
+      }
+
       setPhase("locating");
       setConfirmed(false);
       setShowMap(false);
@@ -142,8 +149,16 @@ const LocationVerify = forwardRef<LocationVerifyHandle, LocationVerifyProps>(
 
     useEffect(() => {
       if (!open) return;
-      detect();
-    }, [open, siteName, detect]);
+      // Only force redetect if the site name actually changed
+      const siteChanged = lastDetectedSiteRef.current !== siteName;
+      if (siteChanged) {
+        lastDetectedSiteRef.current = siteName;
+        detect(true); // Force redetect when site changes
+      } else if (!fixRef.current || !addressRef.current) {
+        detect(false); // Only detect if we don't have a location yet
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [open]);
 
     /* ── Fence lookup ──────────────────────────────────────────────────── */
     useEffect(() => {
@@ -326,7 +341,7 @@ const LocationVerify = forwardRef<LocationVerifyHandle, LocationVerifyProps>(
             <div className="flex gap-2 mt-2.5 flex-wrap">
               <button
                 type="button"
-                onClick={detect}
+                onClick={() => detect(true)}
                 disabled={phase === "locating"}
                 className="min-h-[40px] px-3 rounded-full text-[11.5px] font-extrabold inline-flex items-center gap-1.5 disabled:opacity-50"
                 style={{ background: accentSoft, color: accentInk }}

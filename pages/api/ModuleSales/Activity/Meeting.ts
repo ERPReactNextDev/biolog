@@ -17,7 +17,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         Remarks, 
         TSM,
         Manager,
-        CompanyName
+        CompanyName,
+        Location
       } = req.body;
 
       if (!ReferenceID || !StartDate || !EndDate || !Title) {
@@ -40,6 +41,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         start_date:    start.toISOString(),
         end_date:      end.toISOString(),
         company_name:  CompanyName || "",
+        location:      Location || "",
         // date_created has a default value in DB
       };
 
@@ -59,11 +61,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   if (req.method === "GET") {
     try {
-      const { referenceID, startDate, endDate, role } = req.query;
+      const { referenceID, startDate, endDate, role, id } = req.query;
       
       let query = supabase.from("meetings").select("*");
 
-      if (role !== "SuperAdmin" && role !== "Human Resources" && referenceID) {
+      if (id) {
+        query = query.eq("id", id as string);
+      } else if (role !== "SuperAdmin" && role !== "Human Resources" && referenceID) {
         query = query.eq("referenceid", referenceID);
       }
 
@@ -91,12 +95,61 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         Remarks:     m.remarks,
         CreatedAt:   m.date_created,
         Manager:     m.manager,
-        CompanyName: m.company_name
+        CompanyName: m.company_name,
+        Location:    m.location ?? m.Location ?? null,
+        Latitude:    m.latitude ?? null,
+        Longitude:   m.longitude ?? null,
+        NavActive:      m.nav_active ?? false,
+        NavStartedAt:   m.nav_started_at ?? null,
+        NavStoppedAt:   m.nav_stopped_at ?? null,
+        NavLastLat:     m.nav_last_lat ?? null,
+        NavLastLng:     m.nav_last_lng ?? null,
+        NavRemainingM:  m.nav_remaining_m ?? null,
+        NavEtaS:        m.nav_eta_s ?? null,
+        NavRemarks:     m.nav_remarks ?? null
       }));
 
       return res.status(200).json(meetings);
     } catch (error) {
       console.error("fetch meetings error:", error);
+      return res.status(500).json({ error: "Internal Server Error" });
+    }
+  }
+
+  if (req.method === "PATCH") {
+    try {
+      const {
+        id,
+        nav_active,
+        nav_started_at,
+        nav_stopped_at,
+        nav_last_lat,
+        nav_last_lng,
+        nav_remaining_m,
+        nav_eta_s,
+        nav_remarks,
+      } = req.body || {};
+
+      if (!id) {
+        return res.status(400).json({ error: "Missing meeting id" });
+      }
+
+      const patch: Record<string, unknown> = { nav_updated_at: new Date().toISOString() };
+      if (typeof nav_active === "boolean") patch.nav_active = nav_active;
+      if (nav_started_at !== undefined) patch.nav_started_at = nav_started_at;
+      if (nav_stopped_at !== undefined) patch.nav_stopped_at = nav_stopped_at;
+      if (nav_last_lat !== undefined) patch.nav_last_lat = nav_last_lat;
+      if (nav_last_lng !== undefined) patch.nav_last_lng = nav_last_lng;
+      if (nav_remaining_m !== undefined) patch.nav_remaining_m = nav_remaining_m;
+      if (nav_eta_s !== undefined) patch.nav_eta_s = nav_eta_s;
+      if (nav_remarks !== undefined) patch.nav_remarks = nav_remarks;
+
+      const { error } = await supabase.from("meetings").update(patch).eq("id", id);
+      if (error) throw error;
+
+      return res.status(200).json({ message: "Meeting navigation updated" });
+    } catch (error) {
+      console.error("update meeting nav error:", error);
       return res.status(500).json({ error: "Internal Server Error" });
     }
   }

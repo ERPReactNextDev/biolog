@@ -10,8 +10,12 @@ import {
   Building2,
   CalendarDays,
   Clock,
+  LogIn,
+  LogOut,
   MapPin,
+  Navigation,
   Send,
+  Store,
   User,
   Users,
   X,
@@ -19,7 +23,15 @@ import {
 import { toast } from "sonner";
 import { Button, Card, Pill, SectionLabel, cx } from "./ui";
 import { MintDrawer } from "@/components/mint";
-import { useResolvedLocation, type Meeting, type UserDetails, type UserInfo } from "./data";
+import {
+  isVisitLog,
+  logActionLabel,
+  useResolvedLocation,
+  type ActivityLog,
+  type Meeting,
+  type UserDetails,
+  type UserInfo,
+} from "./data";
 import { formatPHDate, formatPHTimeStr } from "@/lib/ph-time";
 
 // ── Meeting details ──────────────────────────────────────────────────────────
@@ -29,17 +41,44 @@ export function MeetingDetailsSheet({
   onClose,
   meeting,
   usersMap,
+  logs = [],
+  onNavigate,
 }: {
   open: boolean;
   onClose: () => void;
   meeting: Meeting | null;
   usersMap: Record<string, UserInfo>;
+  /** All visible activity logs — client-visit rows inside the meeting's
+      time window become its visit timeline. */
+  logs?: ActivityLog[];
+  /** Opens live navigation to the meeting's location, when provided. */
+  onNavigate?: (meeting: Meeting) => void;
 }) {
   const { displayLocation, isResolving, isCoords, originalCoords } = useResolvedLocation(
     meeting?.Location,
     meeting?.Latitude,
     meeting?.Longitude
   );
+
+  /* Time In / Time Out rows that happened while this meeting was running —
+     the meeting acts as a group for the visits logged inside it. */
+  const visitTimeline = React.useMemo(() => {
+    if (!meeting || !open) return [];
+    const start = new Date(meeting.StartDate).getTime();
+    const end = new Date(meeting.EndDate || meeting.StartDate).getTime();
+    if (!Number.isFinite(start) || !Number.isFinite(end)) return [];
+    return logs
+      .filter((l) => {
+        if (!isVisitLog(l)) return false;
+        if (meeting.ReferenceID && l.ReferenceID !== meeting.ReferenceID) return false;
+        const t = new Date(l.date_created).getTime();
+        return Number.isFinite(t) && t >= start && t <= end;
+      })
+      .sort(
+        (a, b) =>
+          new Date(a.date_created).getTime() - new Date(b.date_created).getTime()
+      );
+  }, [meeting, logs, open]);
 
   if (!meeting) return null;
   const user = usersMap[meeting.ReferenceID];
@@ -154,11 +193,90 @@ export function MeetingDetailsSheet({
                     </p>
                   </Card>
                 </div>
+
+                {/* Visit timeline — Time In / Time Out logged while this
+                    meeting was running. */}
+                <div className="pt-1">
+                  <SectionLabel className="mb-2">Visit Timeline</SectionLabel>
+                  {visitTimeline.length === 0 ? (
+                    <Card className="p-3.5" style={{ background: "var(--bg)" }}>
+                      <p className="text-[12px] font-semibold text-[var(--text-faint)] leading-relaxed">
+                        No time in/out recorded during this meeting yet.
+                      </p>
+                    </Card>
+                  ) : (
+                    <Card className="p-3.5" style={{ background: "var(--bg)" }}>
+                      <ol className="relative">
+                        {visitTimeline.map((l, i) => {
+                          const isIn = l.Status?.toLowerCase() === "login";
+                          const Icon = isIn ? LogIn : LogOut;
+                          return (
+                            <li key={l._id ?? `${l.date_created}-${i}`} className="flex gap-3">
+                              <div className="flex flex-col items-center shrink-0">
+                                <div
+                                  className="w-8 h-8 rounded-full flex items-center justify-center"
+                                  style={{
+                                    background: isIn ? "var(--mint-soft)" : "var(--info-soft)",
+                                    color: isIn ? "var(--mint-strong)" : "var(--info)",
+                                  }}
+                                >
+                                  <Icon size={14} />
+                                </div>
+                                {i < visitTimeline.length - 1 && (
+                                  <div
+                                    className="w-px flex-1 min-h-[14px] my-0.5"
+                                    style={{ background: "var(--border)" }}
+                                  />
+                                )}
+                              </div>
+                              <div className="flex-1 min-w-0 pb-3">
+                                <div className="flex items-center justify-between gap-2">
+                                  <p className="text-[12.5px] font-extrabold text-[var(--text)]">
+                                    {logActionLabel(l.Type, l.Status)}
+                                  </p>
+                                  <span className="mint-num text-[10.5px] font-bold text-[var(--text-faint)] shrink-0">
+                                    {formatPHTimeStr(l.date_created)}
+                                  </span>
+                                </div>
+                                {(l.SiteVisitAccount || l.Location) && (
+                                  <p className="text-[11px] font-semibold text-[var(--text-muted)] mt-0.5 flex items-center gap-1">
+                                    <Store size={10} className="shrink-0" />
+                                    <span className="truncate">
+                                      {[l.SiteVisitAccount, l.Location].filter(Boolean).join(" · ")}
+                                    </span>
+                                  </p>
+                                )}
+                                {l.Remarks && l.Remarks !== "No remarks" && (
+                                  <p className="text-[10.5px] font-medium text-[var(--text-faint)] mt-0.5 italic line-clamp-2">
+                                    {l.Remarks}
+                                  </p>
+                                )}
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    </Card>
+                  )}
+                </div>
               </div>
 
-              <Button full size="lg" className="mt-5" onClick={onClose}>
-                Close Details
-              </Button>
+              <div className="flex gap-2 mt-5">
+                {onNavigate && meeting.Location && (
+                  <Button
+                    full
+                    size="lg"
+                    variant="secondary"
+                    icon={<Navigation size={18} />}
+                    onClick={() => onNavigate(meeting)}
+                  >
+                    Navigate
+                  </Button>
+                )}
+                <Button full size="lg" onClick={onClose}>
+                  Close Details
+                </Button>
+              </div>
             </div>
     </MintDrawer>
   );

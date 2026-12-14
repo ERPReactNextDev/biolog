@@ -74,13 +74,13 @@ const SCOPE_TONE: Record<string, { bg: string; fg: string }> = {
 function fmtDate(iso: string | null | undefined) {
   if (!iso) return "—";
   return new Date(iso).toLocaleDateString("en-PH", {
-    month: "short", day: "numeric", year: "numeric",
+    month: "short", day: "numeric", year: "numeric", timeZone: "Asia/Manila",
   });
 }
 function fmtDateTime(iso: string | null | undefined) {
   if (!iso) return "—";
   const d = new Date(iso);
-  return `${d.toLocaleDateString("en-PH", { month: "short", day: "numeric" })} ${d.toLocaleTimeString("en-PH", { hour: "2-digit", minute: "2-digit" })}`;
+  return `${d.toLocaleDateString("en-PH", { month: "short", day: "numeric", timeZone: "Asia/Manila" })} ${d.toLocaleTimeString("en-PH", { hour: "2-digit", minute: "2-digit", hour12: true, timeZone: "Asia/Manila" })}`;
 }
 
 /* ─── Scope badge ──────────────────────────────────────────────────────── */

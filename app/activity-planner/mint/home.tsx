@@ -15,6 +15,7 @@ import {
   Image as ImageIcon,
   MapPin,
   Megaphone,
+  Navigation,
   ThermometerSun,
   Cloud,
   CloudRain,
@@ -50,11 +51,13 @@ import {
   logActionLabel,
   nextClockAction,
   timeAgoLabel,
+  toDateKey,
   useLiveClock,
   useSystemSettings,
   type ActivityData,
+  type Meeting,
 } from "./data";
-import { formatPHDate } from "@/lib/ph-time";
+import { formatPHDate, formatPHTimeStr } from "@/lib/ph-time";
 
 function WeatherChip() {
   const [temp, setTemp] = React.useState<number | null>(null);
@@ -169,14 +172,25 @@ function QuickAction({
 export function HomeScreen({
   data,
   groupVisitJoinable = 0,
+  activeNavMeetingIds,
   onOpenSiteVisit,
   onOpenAttendance,
+  onAttendMeeting,
+  onNavigateMeeting,
 }: {
   data: ActivityData;
   /** Group visits this agent can join right now — badge on the quick action. */
   groupVisitJoinable?: number;
+  /** Meeting ids with a live navigation session — rows show a pulsing
+      "Tracking" indicator. */
+  activeNavMeetingIds?: ReadonlySet<string>;
   onOpenSiteVisit: () => void;
   onOpenAttendance: () => void;
+  /** Opens the sales visit drawer pre-filled with the meeting's client.
+      Only passed when this agent may use the sales drawer. */
+  onAttendMeeting?: (meeting: Meeting) => void;
+  /** Opens live navigation to the meeting's location. */
+  onNavigateMeeting?: (meeting: Meeting) => void;
 }) {
   const router = useRouter();
   const settings = useSystemSettings();
@@ -204,6 +218,41 @@ export function HomeScreen({
   const visitsStarted = visitToday.filter((v: any) => v.Status === "Login").length;
   const visitsClosed = visitToday.filter((v: any) => v.Status === "Logout").length;
   const openVisits = Math.max(0, visitsStarted - visitsClosed);
+
+  /* Meetings on Home: today's already live in Today's Activity below, so this
+     section only surfaces UPCOMING ones — showing both would duplicate the
+     same meeting twice on one screen. */
+  const homeMeetings = useMemo(() => {
+    const upcoming = data.allVisibleMeetings.filter(
+      (m) =>
+        toDateKey(new Date(m.StartDate)) !== data.todayKey &&
+        new Date(m.StartDate).getTime() >= Date.now()
+    );
+    return [...upcoming]
+      .sort((a, b) => new Date(a.StartDate).getTime() - new Date(b.StartDate).getTime())
+      .slice(0, 4);
+  }, [data.allVisibleMeetings, data.todayKey]);
+
+  const isTracking = (m: Meeting) =>
+    !!m._id && (!!m.NavActive || !!activeNavMeetingIds?.has(m._id));
+
+  /* Visit logs already grouped under a meeting row shouldn't also appear as
+     standalone timeline entries — the meeting IS their group. */
+  const groupedVisitIds = useMemo(() => {
+    const ids = new Set<string>();
+    data.timelineItems.forEach((i) =>
+      i.visitLogs?.forEach((l) => ids.add(l._id ?? l.date_created))
+    );
+    return ids;
+  }, [data.timelineItems]);
+
+  const visibleTimeline = useMemo(
+    () =>
+      data.timelineItems.filter(
+        (i) => i.meeting || !groupedVisitIds.has(i.id)
+      ),
+    [data.timelineItems, groupedVisitIds]
+  );
 
   const clockedInAt = firstLogin
     ? new Date(firstLogin.date_created).toLocaleTimeString([], {
@@ -472,6 +521,141 @@ export function HomeScreen({
           </Card>
         )}
 
+        {/* Today's timeline — visit logs inside a meeting nest under it */}
+        {visibleTimeline.length > 0 && (
+          <>
+            <div className="flex items-center justify-between mb-2.5">
+              <SectionLabel>Today&apos;s Activity</SectionLabel>
+              <button
+                type="button"
+                onClick={() => setActiveTab("calendar")}
+                className="text-[11.5px] font-extrabold text-[var(--mint-strong)] flex items-center gap-0.5 min-h-[32px]"
+              >
+                See all <ChevronRight size={14} />
+              </button>
+            </div>
+            <Card className="divide-y divide-[var(--border)] mb-4">
+              {visibleTimeline.slice(0, 3).map((item) => (
+                <div key={item.id} className="px-4 py-3 flex items-start gap-3">
+                  <div
+                    className="w-9 h-9 rounded-[12px] flex items-center justify-center shrink-0"
+                    style={{
+                      background:
+                        item.status === "Login"
+                          ? "var(--mint-soft)"
+                          : item.status === "Logout"
+                            ? "var(--info-soft)"
+                            : item.status === "Meeting"
+                              ? "var(--info-soft)"
+                              : "var(--clay-soft)",
+                      color:
+                        item.status === "Login"
+                          ? "var(--mint-strong)"
+                          : item.status === "Logout"
+                            ? "var(--info)"
+                            : item.status === "Meeting"
+                              ? "var(--info)"
+                              : "var(--clay-ink)",
+                    }}
+                  >
+                    {item.status === "Login" ? (
+                      <LogIn size={16} />
+                    ) : item.status === "Logout" ? (
+                      <LogOut size={16} />
+                    ) : item.status === "Meeting" ? (
+                      <CalendarDays size={16} />
+                    ) : (
+                      <Store size={16} />
+                    )}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[13px] font-extrabold text-[var(--text)] truncate">
+                        {item.status === "Login" || item.status === "Logout"
+                          ? logActionLabel(item.type, item.status)
+                          : item.status === "Meeting"
+                            ? item.title
+                            : item.title || "Site Visit"}
+                            <br/>
+                            {item.status === "Meeting" && item.meeting?.CompanyName && (
+                        <span
+                          className="shrink-0 text-[8px] font-extrabold px-2 py-0.5 rounded-full truncate max-w-[45%]"
+                          style={{ background: "var(--mint-soft)", color: "var(--mint-strong)" }}
+                        >
+                          {item.meeting.CompanyName}
+                        </span>
+                      )}
+                      </p>
+                      
+                      <span className="mint-num text-[11px] font-bold text-[var(--text-faint)] shrink-0">
+                        {item.date}
+                      </span>
+                    </div>
+                    <p className="text-[11.5px] font-medium text-[var(--text-muted)] mt-0.5 line-clamp-1">
+                      {item.location || "No location recorded"}
+                    </p>
+                    {item.meeting && isTracking(item.meeting) && (
+                      <div className="mt-1.5">
+                        <Pill tone="info" dot pulse>
+                          Tracking in progress
+                        </Pill>
+                      </div>
+                    )}
+                    {item.meeting && (onAttendMeeting || onNavigateMeeting) && (
+                      <div className="flex items-center gap-1.5 mt-1.5">
+                        {onNavigateMeeting && (
+                          <button
+                            type="button"
+                            onClick={() => onNavigateMeeting(item.meeting!)}
+                            className="text-[10.5px] font-extrabold px-2.5 py-1 rounded-full flex items-center gap-1"
+                            style={{ background: "var(--info-soft)", color: "var(--info)" }}
+                          >
+                            <Navigation size={11} /> Navigate
+                          </button>
+                        )}
+                        {onAttendMeeting && (
+                          <button
+                            type="button"
+                            onClick={() => onAttendMeeting(item.meeting!)}
+                            className="text-[10.5px] font-extrabold px-2.5 py-1 rounded-full flex items-center gap-1"
+                            style={{ background: "var(--mint-soft)", color: "var(--mint-strong)" }}
+                          >
+                            <LogIn size={11} /> Attend
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {/* Time In / Time Out grouped under this meeting */}
+                    {item.visitLogs && item.visitLogs.length > 0 && (
+                      <div className="mt-2 flex flex-col gap-1">
+                        {item.visitLogs.map((l) => {
+                          const isIn = l.Status?.toLowerCase() === "login";
+                          return (
+                            <div
+                              key={l._id ?? l.date_created}
+                              className="flex items-center gap-1.5 text-[10.5px] font-bold min-w-0"
+                              style={{ color: isIn ? "var(--mint-strong)" : "var(--info)" }}
+                            >
+                              {isIn ? <LogIn size={11} className="shrink-0" /> : <LogOut size={11} className="shrink-0" />}
+                              <span className="shrink-0">{logActionLabel(l.Type, l.Status)}</span>
+                              <span className="mint-num shrink-0 text-[var(--text-faint)]">
+                                {formatPHTimeStr(l.date_created)}
+                              </span>
+                              <span className="truncate text-[var(--text-muted)]">
+                                {[l.SiteVisitAccount, l.Location].filter(Boolean).join(" · ")}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </Card>
+          </>
+        )}
+
         {/* Quick actions */}
         <Eyebrow>Quick Actions</Eyebrow>
         <div className="grid grid-cols-2 gap-3 mb-4">
@@ -543,11 +727,11 @@ export function HomeScreen({
           />
         </div>
 
-        {/* Today's timeline */}
-        {data.timelineItems.length > 0 && (
+        {/* Upcoming meetings — today's are in Today's Activity instead */}
+        {homeMeetings.length > 0 && (
           <>
             <div className="flex items-center justify-between mb-2.5">
-              <SectionLabel>Today&apos;s Activity</SectionLabel>
+              <SectionLabel>Upcoming Meetings</SectionLabel>
               <button
                 type="button"
                 onClick={() => setActiveTab("calendar")}
@@ -556,60 +740,65 @@ export function HomeScreen({
                 See all <ChevronRight size={14} />
               </button>
             </div>
-            <Card className="divide-y divide-[var(--border)] mb-4">
-              {data.timelineItems.slice(0, 3).map((item) => (
-                <div key={item.id} className="px-4 py-3 flex items-start gap-3">
-                  <div
-                    className="w-9 h-9 rounded-[12px] flex items-center justify-center shrink-0"
-                    style={{
-                      background:
-                        item.status === "Login"
-                          ? "var(--mint-soft)"
-                          : item.status === "Logout"
-                            ? "var(--info-soft)"
-                            : item.status === "Meeting"
-                              ? "var(--info-soft)"
-                              : "var(--clay-soft)",
-                      color:
-                        item.status === "Login"
-                          ? "var(--mint-strong)"
-                          : item.status === "Logout"
-                            ? "var(--info)"
-                            : item.status === "Meeting"
-                              ? "var(--info)"
-                              : "var(--clay-ink)",
-                    }}
-                  >
-                    {item.status === "Login" ? (
-                      <LogIn size={16} />
-                    ) : item.status === "Logout" ? (
-                      <LogOut size={16} />
-                    ) : item.status === "Meeting" ? (
-                      <CalendarDays size={16} />
-                    ) : (
-                      <Store size={16} />
-                    )}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-[13px] font-extrabold text-[var(--text)] truncate">
-                        {item.status === "Login" || item.status === "Logout"
-                          ? logActionLabel(item.type, item.status)
-                          : item.status === "Meeting"
-                            ? item.title
-                            : item.title || "Site Visit"}
-                      </p>
-                      <span className="mint-num text-[11px] font-bold text-[var(--text-faint)] shrink-0">
-                        {item.date}
+            <div className="mb-4 flex flex-col gap-2.5">
+              {homeMeetings.map((m) => {
+                const isToday = toDateKey(new Date(m.StartDate)) === data.todayKey;
+                return (
+                  <Card key={m._id ?? m.StartDate} className="p-3.5 flex items-center gap-3">
+                    <div
+                      className="w-11 h-11 rounded-[13px] flex flex-col items-center justify-center shrink-0"
+                      style={{ background: "var(--info-soft)", color: "var(--info)" }}
+                    >
+                      <span className="mint-num text-[13px] font-black leading-none">
+                        {formatPHTimeStr(m.StartDate)}
+                      </span>
+                      <span className="text-[8.5px] font-extrabold uppercase tracking-wide mt-0.5">
+                        {isToday ? "Today" : formatPHDate(new Date(m.StartDate), { month: "short", day: "numeric" })}
                       </span>
                     </div>
-                    <p className="text-[11.5px] font-medium text-[var(--text-muted)] mt-0.5 line-clamp-1">
-                      {item.location || "No location recorded"}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </Card>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <p className="text-[13px] font-extrabold text-[var(--text)] truncate">
+                          {m.Title || "Meeting"}
+                        </p>
+                        {isTracking(m) && (
+                          <Pill tone="info" dot pulse>
+                            Tracking
+                          </Pill>
+                        )}
+                      </div>
+                      <p className="text-[11.5px] font-semibold text-[var(--text-muted)] truncate mt-0.5">
+                        {[m.CompanyName, m.Location].filter(Boolean).join(" · ") || "No details"}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {onNavigateMeeting && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigateMeeting(m)}
+                          aria-label={`Navigate to ${m.CompanyName || m.Title || "meeting"}`}
+                          className="w-9 h-9 rounded-full flex items-center justify-center"
+                          style={{ background: "var(--info-soft)", color: "var(--info)" }}
+                        >
+                          <Navigation size={15} />
+                        </button>
+                      )}
+                      {onAttendMeeting && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon={<LogIn size={14} />}
+                          onClick={() => onAttendMeeting(m)}
+                          ariaLabel={`Attend ${m.CompanyName || m.Title || "meeting"}`}
+                        >
+                          Attend
+                        </Button>
+                      )}
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
           </>
         )}
 

@@ -7,16 +7,18 @@
    ========================================================================== */
 
 import React from "react";
-import { BarChart3, CalendarDays, Home, MapPin, Plus, User } from "lucide-react";
+import { BarChart3, CalendarDays, Home, MapPin, MessageSquare, Plus } from "lucide-react";
 import { cx } from "./ui";
 import { haptic } from "@/lib/haptics";
 import type { ActivityData, ActiveTab } from "./data";
 
+/* Profile isn't a tab anymore — it's reached from the avatar on Home. The
+   freed slot goes to Messages. */
 const NAV: { id: ActiveTab; Icon: typeof Home; label: string }[] = [
   { id: "home", Icon: Home, label: "Home" },
   { id: "calendar", Icon: CalendarDays, label: "Calendar" },
   { id: "reports", Icon: BarChart3, label: "Reports" },
-  { id: "profile", Icon: User, label: "Profile" },
+  { id: "messages", Icon: MessageSquare, label: "Messages" },
 ];
 
 export function BottomNav({
@@ -25,12 +27,16 @@ export function BottomNav({
   onFab,
   notifCount,
   showFab,
+  fabDisabled,
 }: {
   active: ActiveTab;
   onChange: (t: ActiveTab) => void;
   onFab: () => void;
   notifCount: number;
   showFab: boolean;
+  /** Locked while a navigation session is live — prevents a second
+      attendance/visit from being opened mid-trip. */
+  fabDisabled?: boolean;
 }) {
   return (
     <nav
@@ -114,15 +120,26 @@ export function BottomNav({
           <button
             type="button"
             onClick={() => {
+              if (fabDisabled) return;
               haptic("medium");
               onFab();
             }}
-            aria-label="Log attendance or site visit"
+            disabled={fabDisabled}
+            aria-label={
+              fabDisabled
+                ? "Navigation in progress — finish tracking first"
+                : "Log attendance or site visit"
+            }
+            title={fabDisabled ? "Finish the active navigation first" : undefined}
             className="w-14 h-14 rounded-full flex items-center justify-center border-4 transition-all active:scale-95"
             style={{
-              background: "var(--mint-btn)",
+              background: fabDisabled ? "var(--text-faint)" : "var(--mint-btn)",
               borderColor: "var(--card)",
-              boxShadow: "0 8px 22px rgba(13,150,105,.42)",
+              boxShadow: fabDisabled
+                ? "0 4px 12px rgba(15,23,42,.15)"
+                : "0 8px 22px rgba(13,150,105,.42)",
+              opacity: fabDisabled ? 0.75 : 1,
+              cursor: fabDisabled ? "not-allowed" : "pointer",
             }}
           >
             <Plus size={23} className="text-white" strokeWidth={2.6} />

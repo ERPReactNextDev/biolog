@@ -14,6 +14,7 @@ interface ActivityLog {
   PhotoURL?: string;
   Remarks: string;
   SiteVisitAccount?: string;
+  account_reference_number?: string;
 }
 
 export default async function fetchLogs(
@@ -96,6 +97,7 @@ export default async function fetchLogs(
       PhotoURL:         doc.PhotoURL,
       Remarks:          doc.Remarks          ?? "",
       SiteVisitAccount: doc.SiteVisitAccount,
+      account_reference_number: doc.account_reference_number,
     }));
 
     return res.status(200).json({

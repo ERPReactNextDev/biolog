@@ -196,7 +196,8 @@ export default function ActivityDialog({ open, onOpenChange, selectedEvent, user
       const timeText = new Date(selectedEvent.date_created).toLocaleTimeString("en-PH", { 
         hour: "2-digit", 
         minute: "2-digit", 
-        hour12: true 
+        hour12: true,
+        timeZone: "Asia/Manila",
       });
       const statusTimeText = `${selectedEvent.Status} Â· ${timeText}`;
       
@@ -458,6 +459,7 @@ export default function ActivityDialog({ open, onOpenChange, selectedEvent, user
                       month: "short",
                       day: "numeric",
                       year: "numeric",
+                      timeZone: "Asia/Manila",
                     })}
                   </p>
                 </div>
@@ -481,6 +483,7 @@ export default function ActivityDialog({ open, onOpenChange, selectedEvent, user
                       hour: "2-digit",
                       minute: "2-digit",
                       hour12: true,
+                      timeZone: "Asia/Manila",
                     })}
                   </p>
                 </div>

@@ -64,3 +64,35 @@ export function phTodayAsLocalDate(): Date {
   const { year, month, day } = getPHParts(new Date());
   return new Date(year, month - 1, day);
 }
+
+/* ── Display helpers used across admin + agent screens ──────────────────────
+   Always pass timeZone: PH_TZ so the output is correct on Vercel (UTC server)
+   and on any client machine regardless of its local timezone setting.        */
+
+/** "Oct 15, 2026" */
+export function phDate(v?: string | null): string {
+  if (!v) return "—";
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleDateString("en-PH", { month: "short", day: "numeric", year: "numeric", timeZone: PH_TZ });
+}
+
+/** "05:00 PM" */
+export function phTime(v?: string | null): string {
+  if (!v) return "—";
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleTimeString("en-PH", { hour: "2-digit", minute: "2-digit", hour12: true, timeZone: PH_TZ });
+}
+
+/** "Oct 15 · 05:00 PM" */
+export function phDateTime(v?: string | null): string {
+  if (!v) return "—";
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return "—";
+  return (
+    d.toLocaleDateString("en-PH", { month: "short", day: "numeric", timeZone: PH_TZ }) +
+    " · " +
+    d.toLocaleTimeString("en-PH", { hour: "2-digit", minute: "2-digit", hour12: true, timeZone: PH_TZ })
+  );
+}

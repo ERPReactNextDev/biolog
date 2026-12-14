@@ -161,6 +161,7 @@ function GPSReportsPage() {
       month: "short",
       day: "numeric",
       year: "numeric",
+      timeZone: "Asia/Manila",
     });
   };
 
@@ -170,6 +171,8 @@ function GPSReportsPage() {
       day: "numeric",
       hour: "2-digit",
       minute: "2-digit",
+      hour12: true,
+      timeZone: "Asia/Manila",
     });
   };
 

@@ -573,11 +573,13 @@ export default function Page() {
                                             post.date_created,
                                         );
                                         const formattedDate =
-                                            createdDate.toLocaleDateString();
+                                            createdDate.toLocaleDateString("en-PH", { timeZone: "Asia/Manila" });
                                         const formattedTime =
-                                            createdDate.toLocaleTimeString([], {
+                                            createdDate.toLocaleTimeString("en-PH", {
                                                 hour: "2-digit",
                                                 minute: "2-digit",
+                                                hour12: true,
+                                                timeZone: "Asia/Manila",
                                             });
 
                                         return (

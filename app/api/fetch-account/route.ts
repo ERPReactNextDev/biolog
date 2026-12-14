@@ -19,7 +19,7 @@ export async function GET(req: Request) {
     }
 
     const accounts = await sql`
-      SELECT company_name
+      SELECT company_name, account_reference_number
       FROM accounts
       WHERE referenceid = ${referenceid};
     `;

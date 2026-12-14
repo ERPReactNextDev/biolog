@@ -128,6 +128,7 @@ export default async function addActivityLog(
       address,
       manager, // Assuming manager is passed for Neon
       type_client, // Client type (New Client or Existing Client)
+      account_reference_number, // accounts.account_reference_number of the visited client
       date_created: clientDateCreated, // offline timestamp from client
 
       /* ── Location quality ──────────────────────────────────────────────
@@ -239,6 +240,12 @@ export default async function addActivityLog(
       SiteVisitAccount: typeof effectiveSiteVisitAccount === "string" ? effectiveSiteVisitAccount.trim() : "",
     };
 
+    /* Exact account row the visit belongs to. Optional — dropped on retry
+       below if the column has not been added to tasklog yet. */
+    if (typeof account_reference_number === "string" && account_reference_number.trim()) {
+      newLog.account_reference_number = account_reference_number.trim();
+    }
+
     if (typeof Location === "string" && Location.trim())
       newLog.Location = Location.trim();
 
@@ -346,11 +353,26 @@ export default async function addActivityLog(
     // would lose their attendance record over a missing optional column. So:
     // insert the row that always works, then try to attach the geo data and
     // give up quietly if the columns are not there.
-    const { data: supabaseData, error: insertError } = await supabase
+    let { data: supabaseData, error: insertError } = await supabase
       .from("tasklog")
       .insert(newLog)
       .select()
       .maybeSingle();
+
+    /* If tasklog lacks account_reference_number yet, retry once without it —
+       losing the whole attendance record over an optional column is worse. */
+    if (
+      insertError &&
+      newLog.account_reference_number != null &&
+      (insertError.code === "42703" || insertError.code === "PGRST204")
+    ) {
+      delete newLog.account_reference_number;
+      ({ data: supabaseData, error: insertError } = await supabase
+        .from("tasklog")
+        .insert(newLog)
+        .select()
+        .maybeSingle());
+    }
 
     if (insertError) {
       console.error("[AddLog] Supabase insert error:", insertError);

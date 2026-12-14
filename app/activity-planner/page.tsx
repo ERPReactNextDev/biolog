@@ -23,8 +23,10 @@ import {
   isAdminish,
   useSystemSettings,
   nextVisitAction,
+  type Meeting,
 } from "./mint/data";
 import { HomeScreen } from "./mint/home";
+import { MessagesScreen } from "./mint/messages";
 import { CalendarScreen } from "./mint/calendar";
 import { ReportsScreen } from "./mint/reports";
 import { ProfileScreen } from "./mint/profile";
@@ -50,6 +52,10 @@ const CreateSalesAttendance = dynamic(
   { ssr: false }
 );
 const CameraLazy = dynamic(() => import("@/components/camera"), { ssr: false });
+const NavigateSheet = dynamic(
+  () => import("./mint/navigate-sheet").then((m) => m.NavigateSheet),
+  { ssr: false }
+);
 
 function ActivityPlanner() {
   const data = useActivityData();
@@ -61,6 +67,10 @@ function ActivityPlanner() {
   const [viewTimesheet, setViewTimesheet] = useState(false);
   const [createMeetingOpen, setCreateMeetingOpen] = useState(false);
   const [booted, setBooted] = useState(false);
+  /* Meeting being attended — its client pre-fills the sales visit drawer. */
+  const [attendMeeting, setAttendMeeting] = useState<Meeting | null>(null);
+  /* Meeting being navigated to — drives the live map sheet. */
+  const [navigateMeeting, setNavigateMeeting] = useState<Meeting | null>(null);
 
   // Form state for the existing attendance dialogs (kept so their internal
   // photo / GPS / face flows continue to work unchanged).
@@ -198,6 +208,45 @@ function ActivityPlanner() {
      drawer animation/focus state survives, but never open it for them. */
   const salesDrawerVisible = salesDrawer && salesVisitOpen;
 
+  /* Meetings with a live navigation session — drives the tracking animation
+     on Today's Activity rows and locks the centre FAB so a second visit can't
+     be opened mid-trip. Sources: the localStorage flag set on Start (instant,
+     same-device) and NavActive on the fetched meetings (cross-device / after
+     refresh). */
+  const [navSessionIds, setNavSessionIds] = React.useState<ReadonlySet<string>>(new Set());
+
+  React.useEffect(() => {
+    const scan = () => {
+      const ids = new Set<string>();
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith("navsession:") && localStorage.getItem(k) === "1") {
+            ids.add(k.slice("navsession:".length));
+          }
+        }
+      } catch {
+        /* private mode etc. — DB NavActive still covers it */
+      }
+      setNavSessionIds(ids);
+    };
+    scan();
+    window.addEventListener("navsession-change", scan);
+    window.addEventListener("focus", scan);
+    return () => {
+      window.removeEventListener("navsession-change", scan);
+      window.removeEventListener("focus", scan);
+    };
+  }, []);
+
+  const activeNavIds = React.useMemo(() => {
+    const ids = new Set(navSessionIds);
+    for (const m of data.allVisibleMeetings ?? []) {
+      if (m.NavActive && m._id) ids.add(m._id);
+    }
+    return ids;
+  }, [navSessionIds, data.allVisibleMeetings]);
+
   const openSiteVisit = () => {
     if (salesDrawer) setSalesVisitOpen(true);
     // Standard attendance. CreateAttendance is the "basic" form
@@ -205,6 +254,27 @@ function ActivityPlanner() {
     // the other candidate but it ALSO renders a Client Type picker, which is
     // exactly what a client-lookup-disabled agent must not see.
     else setAttendanceOpen(true);
+  };
+
+  /* Attend a scheduled meeting → start navigating to the client first. The
+     Time In / Time Out is logged from inside the navigate sheet once the
+     agent arrives, so the GPS pin lands on the client site — not wherever
+     the agent happened to be when they tapped Attend. */
+  const openAttendMeeting = (m: Meeting) => {
+    setAttendMeeting(m);
+    setNavigateMeeting(m);
+  };
+
+  const openNavigateMeeting = (m: Meeting) => setNavigateMeeting(m);
+
+  /* "I'm here" inside the navigate sheet → open the sales visit drawer with
+     the meeting's client pre-filled. */
+  const logVisitFromNav = () => {
+    // Navigate can also be opened without Attend — make sure the drawer still
+    // gets the client pre-fill.
+    if (navigateMeeting) setAttendMeeting(navigateMeeting);
+    setNavigateMeeting(null);
+    setSalesVisitOpen(true);
   };
 
   const submitSiteVisit = async (p: SiteVisitPayload) => {
@@ -260,8 +330,11 @@ function ActivityPlanner() {
           <HomeScreen
             data={data}
             groupVisitJoinable={gvJoinable}
+            activeNavMeetingIds={activeNavIds}
             onOpenSiteVisit={openSiteVisit}
             onOpenAttendance={openPrimary}
+            onAttendMeeting={salesDrawer ? openAttendMeeting : undefined}
+            onNavigateMeeting={openNavigateMeeting}
           />
         );
       case "calendar":
@@ -273,6 +346,8 @@ function ActivityPlanner() {
         );
       case "reports":
         return <ReportsScreen data={data} />;
+      case "messages":
+        return <MessagesScreen data={data} />;
       case "profile":
         return <ProfileScreen data={data} />;
       default:
@@ -311,6 +386,7 @@ function ActivityPlanner() {
           if (t === "profile") data.markNotifsRead();
         }}
         onFab={openFab}
+        fabDisabled={activeNavIds.size > 0}
       />
 
       {/* ── Clock In / Clock Out drawer (photo + location only) ────────────── */}
@@ -368,7 +444,20 @@ function ActivityPlanner() {
 
       <CreateSalesAttendance
         open={salesDrawerVisible}
-        onOpenChangeAction={setSalesVisitOpen}
+        onOpenChangeAction={(o) => {
+          setSalesVisitOpen(o);
+          if (!o) setAttendMeeting(null);
+        }}
+        initialClient={
+          attendMeeting
+            ? {
+                companyName: attendMeeting.CompanyName,
+                remarks: attendMeeting.Remarks && attendMeeting.Remarks !== "No remarks"
+                  ? attendMeeting.Remarks
+                  : null,
+              }
+            : null
+        }
         formData={salesForm}
         onChangeAction={onSalesFormChange}
         userDetails={{
@@ -391,6 +480,18 @@ function ActivityPlanner() {
         onClose={() => data.setMeetingDialogOpen(false)}
         meeting={data.selectedMeeting}
         usersMap={data.usersMap}
+        logs={data.allVisibleAccounts}
+        onNavigate={(m) => {
+          data.setMeetingDialogOpen(false);
+          setNavigateMeeting(m);
+        }}
+      />
+
+      <NavigateSheet
+        open={!!navigateMeeting}
+        meeting={navigateMeeting}
+        onClose={() => setNavigateMeeting(null)}
+        onAttend={salesDrawer ? logVisitFromNav : undefined}
       />
 
       <CreateMeetingSheet

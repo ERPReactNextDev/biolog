@@ -74,9 +74,9 @@ const fmtDateTime = (v: string | null) => {
   const d = new Date(v);
   if (Number.isNaN(d.getTime())) return "—";
   return (
-    d.toLocaleDateString("en-PH", { month: "short", day: "numeric" }) +
+    d.toLocaleDateString("en-PH", { month: "short", day: "numeric", timeZone: "Asia/Manila" }) +
     " · " +
-    d.toLocaleTimeString("en-PH", { hour: "2-digit", minute: "2-digit" })
+    d.toLocaleTimeString("en-PH", { hour: "2-digit", minute: "2-digit", hour12: true, timeZone: "Asia/Manila" })
   );
 };
 

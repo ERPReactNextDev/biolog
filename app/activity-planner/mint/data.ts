@@ -62,6 +62,14 @@ export interface Meeting {
   CompanyName?: string;
   Latitude?: number | null;
   Longitude?: number | null;
+  NavActive?: boolean | null;
+  NavStartedAt?: string | null;
+  NavStoppedAt?: string | null;
+  NavLastLat?: number | null;
+  NavLastLng?: number | null;
+  NavRemainingM?: number | null;
+  NavEtaS?: number | null;
+  NavRemarks?: string | null;
 }
 
 export interface UserInfo {
@@ -111,12 +119,18 @@ export type TimelineItem = {
    * is "Login" for both, so without this the label is a coin flip.
    */
   type?: string | null;
+  /** Set when this row is a scheduled meeting — lets Home render Attend /
+      Navigate actions without a second lookup. */
+  meeting?: Meeting | null;
+  /** Client-visit Time In/Time Out rows logged while this meeting was
+      running — rendered nested under the meeting row. */
+  visitLogs?: ActivityLog[];
   date?: string;
   latitude?: number | null;
   longitude?: number | null;
 };
 
-export type ActiveTab = "home" | "calendar" | "reports" | "profile" | "admin";
+export type ActiveTab = "home" | "calendar" | "reports" | "messages" | "profile" | "admin";
 
 // ── Date helpers ─────────────────────────────────────────────────────────────
 
@@ -790,12 +804,103 @@ export function useActivityData() {
     return [...visits, ...todayMeetings];
   }, [allVisibleAccounts, allVisibleMeetings, todayKey]);
 
-  const timelineItems = useMemo<TimelineItem[]>(
-    () =>
-      todayVisits
-        .map((p) => {
-          if ("Title" in p) {
-            return {
+  const timelineItems = useMemo<TimelineItem[]>(() => {
+    /* Assign each Client Visit log to exactly ONE meeting: prefer the meeting
+       whose client matches the visit's SiteVisitAccount, then the meeting that
+       started most recently. Without this, overlapping meetings would each
+       claim the same log and it would render under the wrong client. */
+    const normName = (s?: string | null) =>
+      (s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+
+    /* Time Out logs are saved WITHOUT a client — the attendance sheet only
+       requires SiteVisitAccount on Login, so Logout rows arrive blank. Inherit
+       the client from the most recent earlier visit that named one (same
+       agent); a Time Out almost always closes the Time In it follows. */
+    const visitTime = (l: ActivityLog) => new Date(l.date_created).getTime();
+    const clientOf = (log: ActivityLog): string => {
+      const direct = (log.SiteVisitAccount ?? "").trim();
+      if (direct) return direct;
+      const t = visitTime(log);
+      let best: ActivityLog | null = null;
+      let bestT = -Infinity;
+      for (const other of allVisibleAccounts) {
+        if (!isVisitLog(other) || other === log) continue;
+        if (other.ReferenceID !== log.ReferenceID) continue;
+        if (!(other.SiteVisitAccount ?? "").trim()) continue;
+        const ot = visitTime(other);
+        if (ot <= t && ot > bestT) {
+          best = other;
+          bestT = ot;
+        }
+      }
+      return (best?.SiteVisitAccount ?? "").trim();
+    };
+
+    const clientMatches = (log: ActivityLog, m: Meeting) => {
+      const a = normName(clientOf(log));
+      const b = normName(m.CompanyName);
+      if (!a || !b) return false;
+      return a === b || (a.length >= 4 && b.length >= 4 && (a.includes(b) || b.includes(a)));
+    };
+
+    const windowOf = (m: Meeting) => ({
+      ms: new Date(m.StartDate).getTime(),
+      me: new Date(m.EndDate || m.StartDate).getTime(),
+    });
+    /* Distance from the log time to the meeting window — 0 when inside. */
+    const distTo = (m: Meeting, t: number) => {
+      const { ms, me } = windowOf(m);
+      if (!Number.isFinite(ms) || !Number.isFinite(me)) return Infinity;
+      return t < ms ? ms - t : t > me ? t - me : 0;
+    };
+
+    const logsByMeeting = new Map<string, ActivityLog[]>();
+    for (const log of allVisibleAccounts) {
+      if (!isVisitLog(log)) continue;
+      const t = visitTime(log);
+      if (!Number.isFinite(t)) continue;
+      const day = toDateKey(new Date(t));
+      const sameDay = allVisibleMeetings.filter(
+        (m) =>
+          (!m.ReferenceID || m.ReferenceID === log.ReferenceID) &&
+          toDateKey(new Date(m.StartDate)) === day
+      );
+
+      /* A client-name match beats the clock: a Time Out logged after the
+         scheduled end still belongs to that client's meeting, not to whatever
+         other meeting happens to overlap the timestamp. */
+      const clientHits = sameDay.filter((m) => clientMatches(log, m));
+      let best: Meeting | null = null;
+      if (clientHits.length > 0) {
+        const containing = clientHits.filter((m) => distTo(m, t) === 0);
+        const pool = containing.length > 0 ? containing : clientHits;
+        best = pool.reduce((a, b) =>
+          distTo(b, t) < distTo(a, t) ||
+          (distTo(b, t) === distTo(a, t) &&
+            new Date(b.StartDate).getTime() > new Date(a.StartDate).getTime())
+            ? b
+            : a
+        );
+      } else {
+        const candidates = sameDay.filter((m) => distTo(m, t) === 0);
+        if (candidates.length === 0) continue;
+        best = candidates.reduce((a, b) =>
+          new Date(b.StartDate).getTime() > new Date(a.StartDate).getTime() ? b : a
+        );
+      }
+      const key = best!._id ?? best!.CreatedAt;
+      logsByMeeting.set(key, [...(logsByMeeting.get(key) ?? []), log]);
+    }
+
+    return todayVisits
+      .map((p) => {
+        if ("Title" in p) {
+          const visitLogs = (logsByMeeting.get(p._id ?? p.CreatedAt) ?? []).sort(
+            (a, b) =>
+              new Date(a.date_created).getTime() -
+              new Date(b.date_created).getTime()
+          );
+          return {
               id: p._id ?? p.CreatedAt,
               title: p.Title,
               description: p.Remarks || "Meeting scheduled",
@@ -803,6 +908,8 @@ export function useActivityData() {
               latitude: p.Latitude,
               longitude: p.Longitude,
               status: "Meeting",
+              meeting: p,
+              visitLogs,
               date: new Date(p.StartDate).toLocaleTimeString([], {
                 hour: "2-digit",
                 minute: "2-digit",
@@ -826,9 +933,8 @@ export function useActivityData() {
             }),
           };
         })
-        .sort((a, b) => new Date(b.id).getTime() - new Date(a.id).getTime()),
-    [todayVisits]
-  );
+        .sort((a, b) => new Date(b.id).getTime() - new Date(a.id).getTime());
+  }, [todayVisits, allVisibleAccounts, allVisibleMeetings]);
 
   const monthlyStats = useMemo<MonthlyStats>(() => {
     const monthLogs = allVisibleAccounts.filter((p) => {

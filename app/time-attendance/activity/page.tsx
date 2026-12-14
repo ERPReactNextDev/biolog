@@ -456,10 +456,12 @@ export default function Page() {
                                     {paginatedAccounts.map((post) => {
                                         const user = usersMap[post.ReferenceID];
                                         const createdDate = new Date(post.date_created);
-                                        const formattedDate = createdDate.toLocaleDateString();
-                                        const formattedTime = createdDate.toLocaleTimeString([], {
+                                        const formattedDate = createdDate.toLocaleDateString("en-PH", { timeZone: "Asia/Manila" });
+                                        const formattedTime = createdDate.toLocaleTimeString("en-PH", {
                                             hour: "2-digit",
                                             minute: "2-digit",
+                                            hour12: true,
+                                            timeZone: "Asia/Manila",
                                         });
 
                                         return (

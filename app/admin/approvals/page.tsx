@@ -15,6 +15,9 @@ import {
   CalendarDays,
   Check,
   Clock,
+  Download,
+  FileDown,
+  Filter,
   Image as ImageIcon,
   LogIn,
   LogOut,
@@ -53,18 +56,12 @@ function photoList(raw: unknown): string[] {
     const t = raw.trim();
     if (!t || t === "[]") return [];
     if (t.startsWith("[")) {
-      try {
-        return photoList(JSON.parse(t));
-      } catch {
-        return [t];
-      }
+      try { return photoList(JSON.parse(t)); } catch { return [t]; }
     }
     return [t];
   }
   if (Array.isArray(raw)) {
-    return raw
-      .map((v) => (typeof v === "string" ? v : (v as { url?: string })?.url || ""))
-      .filter(Boolean);
+    return raw.map((v) => (typeof v === "string" ? v : (v as { url?: string })?.url || "")).filter(Boolean);
   }
   if (typeof raw === "object") {
     const url = (raw as { url?: string }).url;
@@ -73,19 +70,257 @@ function photoList(raw: unknown): string[] {
   return [];
 }
 
+/* ── Date/time helpers (stored as PH local time mislabelled +00) ─────────── */
+
+function stripTz(v: string): Date {
+  const datePart = v.replace("T", " ").split("+")[0].split(".")[0];
+  const p = datePart.split(/[-: ]/);
+  return new Date(+p[0], +p[1] - 1, +p[2], +(p[3] ?? 0), +(p[4] ?? 0), +(p[5] ?? 0));
+}
+
 const fmtDate = (v?: string | null) => {
   if (!v) return "—";
-  const d = new Date(v);
-  return Number.isNaN(d.getTime())
-    ? "—"
-    : d.toLocaleDateString("en-PH", { month: "short", day: "numeric", year: "numeric" });
+  const local = stripTz(v);
+  if (Number.isNaN(local.getTime())) return "—";
+  return local.toLocaleDateString("en-PH", { month: "short", day: "numeric", year: "numeric" });
 };
 
 const fmtTime = (v?: string | null) => {
   if (!v) return "—";
-  const d = new Date(v);
-  return Number.isNaN(d.getTime()) ? "—" : d.toLocaleTimeString("en-PH", { hour: "2-digit", minute: "2-digit" });
+  const local = stripTz(v);
+  if (Number.isNaN(local.getTime())) return "—";
+  return local.toLocaleTimeString("en-PH", { hour: "2-digit", minute: "2-digit", hour12: true });
 };
+
+/** "07:22 AM" plain string for CSV */
+const fmtTimeCsv = (v?: string | null) => {
+  if (!v) return "";
+  const local = stripTz(v);
+  if (Number.isNaN(local.getTime())) return "";
+  return local.toLocaleTimeString("en-PH", { hour: "2-digit", minute: "2-digit", hour12: true });
+};
+
+/** "Oct 15, 2026" plain string for CSV */
+const fmtDateCsv = (v?: string | null) => {
+  if (!v) return "";
+  const local = stripTz(v);
+  if (Number.isNaN(local.getTime())) return "";
+  return local.toLocaleDateString("en-PH", { month: "short", day: "numeric", year: "numeric" });
+};
+
+/* ── CSV download ────────────────────────────────────────────────────────── */
+
+function escCsv(v: string) {
+  if (/[",\n\r]/.test(v)) return `"${v.replace(/"/g, '""')}"`;
+  return v;
+}
+
+function buildCsv(rows: Report[]): string {
+  const header = ["Email", "Reference ID", "Date", "Time In", "Time Out", "Address", "Remarks / Reason", "Status", "Reviewed By", "Review Notes"];
+  const lines = [header.map(escCsv).join(",")];
+  for (const r of rows) {
+    lines.push([
+      r.Email ?? "",
+      r.ReferenceID ?? "",
+      fmtDateCsv(r.loginDate ?? r.date_created),
+      fmtTimeCsv(r.loginDate),
+      fmtTimeCsv(r.logoutDate),
+      r.Location ?? "",
+      r.Remarks ?? "",
+      r.reviewStatus ?? "",
+      r.reviewedBy ?? "",
+      r.reviewNotes ?? "",
+    ].map(escCsv).join(","));
+  }
+  return lines.join("\r\n");
+}
+
+function downloadCsv(content: string, filename: string) {
+  const blob = new Blob(["\uFEFF" + content], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = filename; a.click();
+  URL.revokeObjectURL(url);
+}
+
+/* ── Download panel ──────────────────────────────────────────────────────── */
+
+function DownloadPanel({ allReports }: { allReports: Report[] }) {
+  const [open, setOpen] = useState(false);
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo]     = useState("");
+  const [emailQ, setEmailQ]     = useState("");
+  const [exporting, setExporting] = useState(false);
+
+  const filtered = useMemo(() => {
+    let rows = allReports;
+
+    if (emailQ.trim()) {
+      const q = emailQ.trim().toLowerCase();
+      rows = rows.filter((r) => (r.Email ?? "").toLowerCase().includes(q));
+    }
+
+    if (dateFrom) {
+      const from = new Date(dateFrom);
+      from.setHours(0, 0, 0, 0);
+      rows = rows.filter((r) => {
+        const v = r.loginDate ?? r.date_created;
+        if (!v) return false;
+        return stripTz(v) >= from;
+      });
+    }
+
+    if (dateTo) {
+      const to = new Date(dateTo);
+      to.setHours(23, 59, 59, 999);
+      rows = rows.filter((r) => {
+        const v = r.loginDate ?? r.date_created;
+        if (!v) return false;
+        return stripTz(v) <= to;
+      });
+    }
+
+    return rows;
+  }, [allReports, emailQ, dateFrom, dateTo]);
+
+  const doDownload = () => {
+    if (filtered.length === 0) {
+      toast.error("No records match the current filters.");
+      return;
+    }
+    setExporting(true);
+    try {
+      const csv = buildCsv(filtered);
+      const label = emailQ.trim()
+        ? emailQ.trim().split("@")[0]
+        : "all-agents";
+      const fromStr = dateFrom || "start";
+      const toStr   = dateTo   || "now";
+      downloadCsv(csv, `gps-reports_${label}_${fromStr}_${toStr}.csv`);
+      toast.success(`Downloaded ${filtered.length} record${filtered.length !== 1 ? "s" : ""}.`);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  return (
+    <div className="mb-4">
+      {/* Toggle button */}
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="flex items-center gap-2 min-h-[38px] px-4 rounded-full text-[12.5px] font-extrabold border transition-all active:scale-95"
+        style={{
+          background: open ? "var(--mint-btn)" : "var(--card)",
+          color: open ? "#fff" : "var(--text-muted)",
+          borderColor: open ? "transparent" : "var(--border)",
+        }}
+      >
+        <FileDown size={14} />
+        Download CSV
+        {open && <X size={13} className="ml-1" />}
+      </button>
+
+      {/* Panel */}
+      {open && (
+        <Card className="mt-3 p-4">
+          <p className="text-[10.5px] font-black uppercase tracking-[0.14em] text-[var(--text-muted)] mb-3">
+            Export Filters
+          </p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
+            {/* Email filter */}
+            <div className="lg:col-span-2">
+              <label className="block text-[10px] font-black uppercase tracking-[0.12em] text-[var(--text-muted)] mb-1.5">
+                Filter by Email
+              </label>
+              <div className="relative">
+                <Filter size={12} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-faint)]" />
+                <input
+                  type="text"
+                  value={emailQ}
+                  onChange={(e) => setEmailQ(e.target.value)}
+                  placeholder="e.g. a.constantino@… (leave blank for all)"
+                  className="w-full pl-8 pr-3 py-2 rounded-[10px] border text-[12.5px] font-semibold outline-none focus:border-[var(--mint)]"
+                  style={{ borderColor: "var(--border-strong)", background: "var(--bg)", color: "var(--text)" }}
+                />
+                {emailQ && (
+                  <button type="button" onClick={() => setEmailQ("")}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-faint)] hover:text-[var(--text)]">
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Date From */}
+            <div>
+              <label className="block text-[10px] font-black uppercase tracking-[0.12em] text-[var(--text-muted)] mb-1.5">
+                Date From
+              </label>
+              <input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+                className="w-full px-3 py-2 rounded-[10px] border text-[12.5px] font-semibold outline-none focus:border-[var(--mint)]"
+                style={{ borderColor: "var(--border-strong)", background: "var(--bg)", color: "var(--text)" }}
+              />
+            </div>
+
+            {/* Date To */}
+            <div>
+              <label className="block text-[10px] font-black uppercase tracking-[0.12em] text-[var(--text-muted)] mb-1.5">
+                Date To
+              </label>
+              <input
+                type="date"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+                className="w-full px-3 py-2 rounded-[10px] border text-[12.5px] font-semibold outline-none focus:border-[var(--mint)]"
+                style={{ borderColor: "var(--border-strong)", background: "var(--bg)", color: "var(--text)" }}
+              />
+            </div>
+          </div>
+
+          {/* Preview count + download */}
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <p className="text-[12px] font-semibold text-[var(--text-muted)]">
+              {filtered.length === 0
+                ? "No records match these filters."
+                : <><span className="font-extrabold text-[var(--text)]">{filtered.length}</span> record{filtered.length !== 1 ? "s" : ""} will be exported.</>}
+            </p>
+
+            <button
+              type="button"
+              disabled={exporting || filtered.length === 0}
+              onClick={doDownload}
+              className="flex items-center gap-2 min-h-[40px] px-5 rounded-[10px] text-[12.5px] font-extrabold text-white transition-all active:scale-[0.98] disabled:opacity-50"
+              style={{ background: "var(--mint-btn)" }}
+            >
+              <Download size={15} />
+              {exporting ? "Preparing…" : `Download ${filtered.length} rows`}
+            </button>
+          </div>
+
+          {/* CSV column preview */}
+          <div
+            className="mt-3 rounded-[10px] px-3.5 py-2.5 flex items-center gap-2 flex-wrap"
+            style={{ background: "var(--bg)" }}
+          >
+            <span className="text-[10px] font-black uppercase tracking-[0.12em] text-[var(--text-muted)]">Columns:</span>
+            {["Email", "Reference ID", "Date", "Time In", "Time Out", "Address", "Remarks", "Status", "Reviewed By", "Review Notes"].map((c) => (
+              <span key={c}
+                className="text-[10.5px] font-extrabold px-2 py-0.5 rounded-full"
+                style={{ background: "var(--mint-soft)", color: "var(--mint-strong)" }}>
+                {c}
+              </span>
+            ))}
+          </div>
+        </Card>
+      )}
+    </div>
+  );
+}
 
 /* ── Photo gallery ──────────────────────────────────────────────────────── */
 
@@ -442,6 +677,9 @@ export default function ApprovalsQueue() {
           public.gps_reports · reviewStatus = &apos;{filter === "declined" ? "declined" : filter}&apos;
         </span>
       </div>
+
+      {/* Download CSV panel — always visible, uses currently-loaded reports */}
+      {!loading && !error && <DownloadPanel allReports={reports} />}
 
       {loading ? (
         <LoadingSkeleton />

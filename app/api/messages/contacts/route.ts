@@ -10,7 +10,7 @@ import { createClient } from "@supabase/supabase-js";
 // Lazy service-role client — created on first use so missing env vars don't
 // crash the build (route modules are evaluated during page-data collection).
 let _supabaseAdmin: ReturnType<typeof createClient> | null = null;
-const supabaseAdmin = new Proxy({} as ReturnType<typeof createClient>, {
+const supabaseAdmin = new Proxy({} as any, {
   get(_t, prop) {
     if (!_supabaseAdmin) {
       const url = process.env.NEXT_PUBLIC_SUPABASE_URL;

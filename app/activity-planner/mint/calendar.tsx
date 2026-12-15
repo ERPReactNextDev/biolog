@@ -60,7 +60,7 @@ export function CalendarScreen({
   data: ActivityData;
   onCreateMeeting: () => void;
 }) {
-  const { currentMonth, calendarDays, groupedByDate, todayKey, monthlyStats } = data;
+  const { currentMonth, calendarDays, calendarGroupedByDate, fetchDayLogs, dayLogsCache, fetchingDays, todayKey, monthlyStats } = data;
   const [filter, setFilter] = useState<Filter>("All");
   const [selectedKey, setSelectedKey] = useState<string>(todayKey);
 
@@ -80,7 +80,7 @@ export function CalendarScreen({
   const leading = useMemo(() => mondayIndex(calendarDays[0]), [calendarDays]);
 
   const selectedItems = useMemo(() => {
-    const items = groupedByDate[selectedKey] || [];
+    const items = calendarGroupedByDate[selectedKey] || [];
     return items
       .filter((i) => matchesFilter(i, filter))
       .sort((a, b) => {
@@ -88,7 +88,7 @@ export function CalendarScreen({
         const bt = "Title" in b ? new Date(b.StartDate).getTime() : new Date(b.date_created).getTime();
         return at - bt;
       });
-  }, [groupedByDate, selectedKey, filter]);
+  }, [calendarGroupedByDate, selectedKey, filter]);
 
   const selectedDate = useMemo(() => {
     const [y, m, d] = selectedKey.split("-").map(Number);
@@ -169,7 +169,7 @@ export function CalendarScreen({
 
             {daysInMonth.map((day) => {
               const key = toDateKey(day);
-              const items = groupedByDate[key] || [];
+              const items = calendarGroupedByDate[key] || [];
               const inMonth = day.getMonth() === currentMonth.getMonth();
               const weekend = day.getDay() === 0 || day.getDay() === 6;
               // "Present" means the shift was started, so only On Field rows
@@ -183,6 +183,7 @@ export function CalendarScreen({
               const hasMeeting = items.some((i) => "Title" in i);
               const isSelected = key === selectedKey;
               const isToday = key === todayKey;
+              const isFetching = fetchingDays.has(key);
 
               return (
                 <button
@@ -190,6 +191,10 @@ export function CalendarScreen({
                   type="button"
                   onClick={() => {
                     setSelectedKey(key);
+                    // Lazy fetch logs for this day if not already cached
+                    if (!dayLogsCache[key] && !isFetching) {
+                      fetchDayLogs(key);
+                    }
                   }}
                   aria-label={`${day.getDate()} ${day.toLocaleString("en-US", { month: "long" })}${
                     items.length ? `, ${items.length} records` : ""

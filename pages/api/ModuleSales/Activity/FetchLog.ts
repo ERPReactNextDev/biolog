@@ -17,6 +17,18 @@ interface ActivityLog {
   account_reference_number?: string;
 }
 
+interface MonthlySummary {
+  month: string; // Format: "YYYY-MM"
+  year: number;
+  month_num: number;
+  total_logs: number;
+  logins: number;
+  logouts: number;
+  visits: number;
+  first_date: string;
+  last_date: string;
+}
+
 export default async function fetchLogs(
   req: NextApiRequest,
   res: NextApiResponse
@@ -34,8 +46,11 @@ export default async function fetchLogs(
 
     // ── Pagination ────────────────────────────────────────────────────────────
     const page  = Math.max(1, parseInt((req.query.page  as string) || "1",  10));
-    const limit = Math.min(500, Math.max(1, parseInt((req.query.limit as string) || "100", 10)));
+    const limit = Math.min(100, Math.max(1, parseInt((req.query.limit as string) || "100", 10)));
     const skip  = (page - 1) * limit;
+
+    // ── Summary mode ─────────────────────────────────────────────────────────
+    const summaryMode = req.query.summary === "true";
 
     // ── Role-based filter ─────────────────────────────────────────────────────
     const role            = typeof req.query.role        === "string" ? req.query.role        : "";
@@ -73,7 +88,74 @@ export default async function fetchLogs(
       supabaseQuery = supabaseQuery.lte("date_created", parsed.toISOString());
     }
 
-    // ── DB ────────────────────────────────────────────────────────────────────
+    // ── Summary mode: aggregate by month instead of raw rows ─────────────────
+    if (summaryMode) {
+      // Use raw SQL for aggregation since Supabase JS client doesn't support GROUP BY well
+      const { data: summaryData, error: summaryError } = await supabase.rpc(
+        "get_monthly_activity_summary",
+        {
+          p_reference_id: isAdmin ? null : userReferenceID,
+          p_start_date: startDate || null,
+          p_end_date: endDate || null,
+          p_limit: limit,
+          p_offset: skip,
+        }
+      );
+
+      if (summaryError) {
+        console.error("[FetchLog] Summary error:", summaryError);
+        // Fallback to regular query if RPC doesn't exist
+        try {
+          const fallbackQuery = `
+            SELECT
+              TO_CHAR(date_created, 'YYYY-MM') as month,
+              EXTRACT(YEAR FROM date_created)::int as year,
+              EXTRACT(MONTH FROM date_created)::int as month_num,
+              COUNT(*) as total_logs,
+              COUNT(*) FILTER (WHERE Status = 'Login') as logins,
+              COUNT(*) FILTER (WHERE Status = 'Logout') as logouts,
+              COUNT(*) FILTER (WHERE Type = 'Client Visit') as visits,
+              MIN(date_created) as first_date,
+              MAX(date_created) as last_date
+            FROM tasklog
+            WHERE 1=1
+              ${!isAdmin ? `AND "ReferenceID" = '${userReferenceID}'` : ""}
+              ${startDate ? `AND date_created >= '${startDate}'` : ""}
+              ${endDate ? `AND date_created <= '${endDate}'` : ""}
+            GROUP BY TO_CHAR(date_created, 'YYYY-MM'), EXTRACT(YEAR FROM date_created), EXTRACT(MONTH FROM date_created)
+            ORDER BY year DESC, month_num DESC
+            LIMIT ${limit} OFFSET ${skip}
+          `;
+          const { data: fallbackData, error: fallbackError } = await supabase.rpc("exec_sql", { sql: fallbackQuery });
+          if (fallbackError) throw fallbackError;
+          return res.status(200).json({
+            data: fallbackData,
+            summary: true,
+            pagination: { page, limit, total: fallbackData?.length || 0, totalPages: 1 },
+          });
+        } catch {
+          // Last resort: return empty summary
+          return res.status(200).json({
+            data: [],
+            summary: true,
+            pagination: { page, limit, total: 0, totalPages: 0 },
+          });
+        }
+      }
+
+      return res.status(200).json({
+        data: summaryData,
+        summary: true,
+        pagination: {
+          page,
+          limit,
+          total: summaryData?.length || 0,
+          totalPages: 1,
+        },
+      });
+    }
+
+    // ── DB (full rows) ────────────────────────────────────────────────────────────
     const { data: rawLogs, count, error } = await supabaseQuery
       .order("date_created", { ascending: false })
       .range(skip, skip + limit - 1);
@@ -102,6 +184,7 @@ export default async function fetchLogs(
 
     return res.status(200).json({
       data: logs,
+      summary: false,
       pagination: {
         page,
         limit,

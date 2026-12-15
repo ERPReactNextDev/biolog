@@ -480,6 +480,10 @@ export function useActivityData() {
   const [faceRegisterOpen, setFaceRegisterOpen] = useState(false);
   const [biometricRegistering, setBiometricRegistering] = useState(false);
 
+  // Day-based lazy loading cache: stores logs per date key (YYYY-MM-DD)
+  const [dayLogsCache, setDayLogsCache] = useState<Record<string, ActivityLog[]>>({});
+  const [fetchingDays, setFetchingDays] = useState<Set<string>>(new Set());
+
   const today = phTodayAsLocalDate();
 
   // ── Logout ────────────────────────────────────────────────────────────────
@@ -498,6 +502,46 @@ export function useActivityData() {
     localStorage.removeItem("userId");
     router.replace("/Login");
   }, [router]);
+
+  // ── Fetch logs for a specific day (lazy loading for calendar) ─────────────
+  const fetchDayLogs = useCallback(async (dateKey: string) => {
+    if (!userDetails || fetchingDays.has(dateKey) || dayLogsCache[dateKey]) {
+      return; // Already fetched or currently fetching
+    }
+
+    setFetchingDays((prev) => new Set(prev).add(dateKey));
+
+    try {
+      const [y, m, d] = dateKey.split("-").map(Number);
+      const startDate = new Date(y, m - 1, d).toISOString();
+      const endDate = new Date(y, m - 1, d + 1).toISOString();
+
+      const params = new URLSearchParams();
+      params.append("page", "1");
+      params.append("limit", "50"); // Limit to 50 logs per day
+      params.append("role", userDetails.Role);
+      if (userDetails.Role !== "SuperAdmin" && userDetails.Role !== "Human Resources") {
+        params.append("referenceID", userDetails.ReferenceID);
+      }
+      params.append("startDate", startDate);
+      params.append("endDate", endDate);
+
+      const res = await fetch(`/api/ModuleSales/Activity/FetchLog?${params.toString()}`);
+      if (res.ok) {
+        const data = await res.json();
+        const logs: ActivityLog[] = data.data ?? [];
+        setDayLogsCache((prev) => ({ ...prev, [dateKey]: logs }));
+      }
+    } catch {
+      /* silent — retry on next click */
+    } finally {
+      setFetchingDays((prev) => {
+        const next = new Set(prev);
+        next.delete(dateKey);
+        return next;
+      });
+    }
+  }, [userDetails, fetchingDays, dayLogsCache]);
 
   useEffect(() => {
     if (queryUserId && queryUserId !== userId) setUserId(queryUserId);
@@ -588,219 +632,41 @@ export function useActivityData() {
     };
   }, [queryUserId, router]);
 
-  // ── Activity logs: cached first, recent window, then background backfill ──
-  /* History older than the recent window is fetched ONCE per session in the
-     background. Kept in a ref (keyed by user) so Clock In/Out refreshes don't
-     re-download the entire tasklog table every time. */
-  const olderLogsRef = useRef<{ key: string; logs: ActivityLog[]; complete: boolean } | null>(null);
-  const olderBusyRef = useRef(false);
+  // ── Activity logs: day-based lazy loading for calendar ───────────────────
 
   const fetchAccountAction = useCallback(async () => {
     if (!userDetails) return;
     setLoading(true);
 
-    const customRange = dateCreatedFilterRange?.from
-      ? {
-          startDate: dateCreatedFilterRange.from.toISOString(),
-          endDate: (dateCreatedFilterRange.to ?? dateCreatedFilterRange.from).toISOString(),
-        }
-      : null;
-
-    /* First paint only needs recent history: this month, last month and the
-       "Last 30 Days" report preset all fit inside ~62 days. Everything older
-       streams in via the background backfill below — for an admin whose
-       tasklog spans years this is the difference between one page and
-       dozens of parallel requests on a phone connection. */
-    const RECENT_WINDOW_MS = 62 * 24 * 60 * 60 * 1000;
-    const recentStartISO = customRange
-      ? undefined
-      : new Date(Date.now() - RECENT_WINDOW_MS).toISOString();
-    const scopeKey = `${userDetails.Role}|${userDetails.ReferenceID}|${userDetails.UserId}`;
+    // For calendar optimization: only fetch today's data initially
+    const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate()).toISOString();
+    const todayEnd = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1).toISOString();
+    const todayKey = toDateKey(today);
 
     try {
-      const { getCachedLogs } = await import("@/lib/offline-logs-cache");
-      const cached = await getCachedLogs();
-      if (cached.length > 0) {
-        const cachedLogs = cached as unknown as ActivityLog[];
-        setPosts(cachedLogs);
-        setLoading(false);
-        /* Seed the older-logs ref from the cache so Phase A doesn't wipe
-           history the cache already had — but mark it incomplete so the
-           backfill still runs and replaces it with the full set. */
-        const cutoff = Date.now() - RECENT_WINDOW_MS;
-        const oldOnes = cachedLogs.filter(
-          (l) => new Date(l.date_created).getTime() < cutoff
-        );
-        if (oldOnes.length > 0 && olderLogsRef.current?.key !== scopeKey) {
-          olderLogsRef.current = { key: scopeKey, logs: oldOnes, complete: false };
-        }
+      const params = new URLSearchParams();
+      params.append("page", "1");
+      params.append("limit", "50"); // Limit to 50 logs for today
+      params.append("role", userDetails.Role);
+      if (userDetails.Role !== "SuperAdmin" && userDetails.Role !== "Human Resources") {
+        params.append("referenceID", userDetails.ReferenceID);
+      }
+      params.append("startDate", todayStart);
+      params.append("endDate", todayEnd);
+
+      const res = await fetch(`/api/ModuleSales/Activity/FetchLog?${params.toString()}`);
+      if (res.ok) {
+        const data = await res.json();
+        const logs: ActivityLog[] = data.data ?? [];
+        setDayLogsCache((prev) => ({ ...prev, [todayKey]: logs }));
+        setPosts(logs); // For backward compatibility with other screens
       }
     } catch {
       /* silent */
-    }
-
-    try {
-      const buildParams = (page: number, extra?: { startDate?: string; endDate?: string }) => {
-        const params = new URLSearchParams();
-        params.append("page", page.toString());
-        params.append("limit", "500");
-        params.append("role", userDetails.Role);
-        if (userDetails.Role !== "SuperAdmin" && userDetails.Role !== "Human Resources") {
-          params.append("referenceID", userDetails.ReferenceID);
-        }
-        const sd = extra?.startDate ?? customRange?.startDate ?? recentStartISO;
-        const ed = extra?.endDate ?? customRange?.endDate;
-        if (sd) params.append("startDate", sd);
-        if (ed) params.append("endDate", ed);
-        return params;
-      };
-
-      const fetchPage = (qs: string) =>
-        fetch(`/api/ModuleSales/Activity/FetchLog?${qs}`)
-          .then((r) => (r.ok ? r.json() : { data: [] }))
-          .catch(() => ({ data: [] }));
-
-      /* Pages 2..N at low concurrency — firing every page at once saturates a
-         phone connection and starves the requests the screen still needs. */
-      const fetchRemaining = async (totalPages: number, qsFor: (p: number) => string) => {
-        const out: ActivityLog[] = [];
-        const CONC = 3;
-        for (let p = 2; p <= totalPages; p += CONC) {
-          const batch = await Promise.all(
-            Array.from({ length: Math.min(CONC, totalPages - p + 1) }, (_, i) =>
-              fetchPage(qsFor(p + i))
-            )
-          );
-          batch.forEach((d: any) => out.push(...((d.data ?? []) as ActivityLog[])));
-        }
-        return out;
-      };
-
-      const dedupe = (lists: ActivityLog[][]) => {
-        const seen = new Set<string>();
-        const out: ActivityLog[] = [];
-        for (const list of lists)
-          for (const l of list) {
-            const k = l._id ?? `${l.ReferenceID}|${l.date_created}|${l.Status}|${l.Type}`;
-            if (seen.has(k)) continue;
-            seen.add(k);
-            out.push(l);
-          }
-        return out;
-      };
-
-      const older = olderLogsRef.current?.key === scopeKey ? olderLogsRef.current.logs : [];
-
-      const firstRes = await fetch(
-        `/api/ModuleSales/Activity/FetchLog?${buildParams(1).toString()}`
-      );
-      if (!firstRes.ok) throw new Error("Failed to fetch logs");
-      const firstData = await firstRes.json();
-      const totalPages: number = firstData.pagination?.totalPages ?? 1;
-      let recentLogs: ActivityLog[] = firstData.data ?? [];
-
-      setPosts(dedupe([recentLogs, older]));
-      setLoading(false);
-
-      if (totalPages > 1) {
-        const rest = await fetchRemaining(totalPages, (p) => buildParams(p).toString());
-        recentLogs = recentLogs.concat(rest);
-        setPosts(dedupe([recentLogs, older]));
-      }
-
-      const cacheMerged = (extra: ActivityLog[] = []) =>
-        import("@/lib/offline-logs-cache")
-          .then(({ cacheLogs }) => cacheLogs(dedupe([recentLogs, older, extra]) as any))
-          .catch(() => {});
-      cacheMerged();
-
-      /* ── Phase B: everything older than the window, fetched month-by-month ──
-          For agents with years of data, fetching all at once causes timeouts.
-          Instead, fetch one month at a time in the background, up to 12 months
-          (1 year) to keep the response size manageable. */
-      const olderDone =
-        olderLogsRef.current?.key === scopeKey && olderLogsRef.current.complete;
-      if (!customRange && recentStartISO && !olderDone && !olderBusyRef.current) {
-        olderBusyRef.current = true;
-        (async () => {
-          try {
-            const MAX_MONTHS = 12; // Limit to 1 year of historical data
-            const cutoffDate = new Date(recentStartISO);
-            let currentDate = new Date(cutoffDate);
-            let monthCount = 0;
-            let allOlderLogs: ActivityLog[] = [];
-
-            while (monthCount < MAX_MONTHS) {
-              // Calculate the month range: from (start of current month) to (end of previous month)
-              const monthStart = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1);
-              const monthEnd = new Date(currentDate.getFullYear(), currentDate.getMonth(), 0); // Last day of previous month
-
-              // Stop if we've gone too far back (e.g., no more data expected)
-              if (monthEnd.getFullYear() < 2020) break; // No data before 2020
-
-              const startDate = monthStart.toISOString();
-              const endDate = monthEnd.toISOString();
-
-              // Fetch this month's data
-              const monthParams = new URLSearchParams();
-              monthParams.append("page", "1");
-              monthParams.append("limit", "500");
-              monthParams.append("role", userDetails.Role);
-              if (userDetails.Role !== "SuperAdmin" && userDetails.Role !== "Human Resources") {
-                monthParams.append("referenceID", userDetails.ReferenceID);
-              }
-              monthParams.append("startDate", startDate);
-              monthParams.append("endDate", endDate);
-
-              const res = await fetch(`/api/ModuleSales/Activity/FetchLog?${monthParams.toString()}`);
-              if (!res.ok) break;
-              const data = await res.json();
-              const monthLogs: ActivityLog[] = data.data ?? [];
-              const totalPages: number = data.pagination?.totalPages ?? 1;
-
-              // Fetch remaining pages for this month
-              if (totalPages > 1) {
-                const fetchMonthPages = async (startPage: number) => {
-                  const batch = await Promise.all(
-                    Array.from({ length: totalPages - startPage + 1 }, (_, i) =>
-                      fetch(
-                        `/api/ModuleSales/Activity/FetchLog?${monthParams.toString().replace(/page=\d+/, `page=${startPage + i}`)}`
-                      )
-                    )
-                  );
-                  return batch.flatMap((r: any) => r.data ?? []);
-                };
-                monthLogs.push(...(await fetchMonthPages(2)));
-              }
-
-              allOlderLogs.push(...monthLogs);
-
-              // Move to the previous month
-              currentDate = new Date(currentDate.getFullYear(), currentDate.getMonth() - 1, 1);
-              monthCount++;
-
-              // Update state incrementally so the user sees progress
-              olderLogsRef.current = { key: scopeKey, logs: allOlderLogs, complete: false };
-              setPosts((prev) => dedupe([prev, allOlderLogs]));
-              cacheMerged(allOlderLogs);
-            }
-
-            olderLogsRef.current = { key: scopeKey, logs: allOlderLogs, complete: true };
-            setPosts((prev) => dedupe([prev, allOlderLogs]));
-            cacheMerged(allOlderLogs);
-          } catch {
-            /* silent — retried on the next refresh */
-          } finally {
-            olderBusyRef.current = false;
-          }
-        })();
-      }
-    } catch {
-      setPosts((prev) => (prev.length > 0 ? prev : []));
     } finally {
       setLoading(false);
     }
-  }, [userDetails, dateCreatedFilterRange]);
+  }, [userDetails, today]);
 
   const { pendingCount, isOnline, isSyncing, syncNow } = useOfflineSync(fetchAccountAction);
 
@@ -943,6 +809,22 @@ export function useActivityData() {
     });
     return g;
   }, [allVisibleAccounts, allVisibleMeetings]);
+
+  // Calendar-specific: uses day cache for lazy loading
+  const calendarGroupedByDate = useMemo(() => {
+    const g: Record<string, (ActivityLog | Meeting)[]> = {};
+    Object.entries(dayLogsCache).forEach(([dateKey, logs]) => {
+      logs.forEach((p) => {
+        const k = toDateKey(new Date(p.date_created));
+        (g[k] ||= []).push(p);
+      });
+    });
+    allVisibleMeetings.forEach((m) => {
+      const k = toDateKey(new Date(m.StartDate));
+      (g[k] ||= []).push(m);
+    });
+    return g;
+  }, [dayLogsCache, allVisibleMeetings]);
 
   const calendarDays = useMemo(
     () => generateCalendarDays(currentMonth.getFullYear(), currentMonth.getMonth()),
@@ -1289,6 +1171,11 @@ export function useActivityData() {
     timelineItems,
     goToPrevMonth,
     goToNextMonth,
+    // calendar lazy loading
+    calendarGroupedByDate,
+    fetchDayLogs,
+    dayLogsCache,
+    fetchingDays,
     // stats
     monthlyStats,
     isClockedIn,

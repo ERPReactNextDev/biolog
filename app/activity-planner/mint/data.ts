@@ -714,30 +714,80 @@ export function useActivityData() {
           .catch(() => {});
       cacheMerged();
 
-      /* ── Phase B: everything older than the window, in the background ── */
+      /* ── Phase B: everything older than the window, fetched month-by-month ──
+          For agents with years of data, fetching all at once causes timeouts.
+          Instead, fetch one month at a time in the background, up to 12 months
+          (1 year) to keep the response size manageable. */
       const olderDone =
         olderLogsRef.current?.key === scopeKey && olderLogsRef.current.complete;
       if (!customRange && recentStartISO && !olderDone && !olderBusyRef.current) {
         olderBusyRef.current = true;
         (async () => {
           try {
-            const olderParams = (p: number) => {
-              const params = buildParams(p);
-              params.delete("startDate");
-              params.append("endDate", recentStartISO);
-              return params.toString();
-            };
-            const oFirstRes = await fetch(`/api/ModuleSales/Activity/FetchLog?${olderParams(1)}`);
-            if (!oFirstRes.ok) return;
-            const oFirst = await oFirstRes.json();
-            const oTotal: number = oFirst.pagination?.totalPages ?? 1;
-            let olderLogs: ActivityLog[] = oFirst.data ?? [];
-            if (oTotal > 1) {
-              olderLogs = olderLogs.concat(await fetchRemaining(oTotal, olderParams));
+            const MAX_MONTHS = 12; // Limit to 1 year of historical data
+            const cutoffDate = new Date(recentStartISO);
+            let currentDate = new Date(cutoffDate);
+            let monthCount = 0;
+            let allOlderLogs: ActivityLog[] = [];
+
+            while (monthCount < MAX_MONTHS) {
+              // Calculate the month range: from (start of current month) to (end of previous month)
+              const monthStart = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1);
+              const monthEnd = new Date(currentDate.getFullYear(), currentDate.getMonth(), 0); // Last day of previous month
+
+              // Stop if we've gone too far back (e.g., no more data expected)
+              if (monthEnd.getFullYear() < 2020) break; // No data before 2020
+
+              const startDate = monthStart.toISOString();
+              const endDate = monthEnd.toISOString();
+
+              // Fetch this month's data
+              const monthParams = new URLSearchParams();
+              monthParams.append("page", "1");
+              monthParams.append("limit", "500");
+              monthParams.append("role", userDetails.Role);
+              if (userDetails.Role !== "SuperAdmin" && userDetails.Role !== "Human Resources") {
+                monthParams.append("referenceID", userDetails.ReferenceID);
+              }
+              monthParams.append("startDate", startDate);
+              monthParams.append("endDate", endDate);
+
+              const res = await fetch(`/api/ModuleSales/Activity/FetchLog?${monthParams.toString()}`);
+              if (!res.ok) break;
+              const data = await res.json();
+              const monthLogs: ActivityLog[] = data.data ?? [];
+              const totalPages: number = data.pagination?.totalPages ?? 1;
+
+              // Fetch remaining pages for this month
+              if (totalPages > 1) {
+                const fetchMonthPages = async (startPage: number) => {
+                  const batch = await Promise.all(
+                    Array.from({ length: totalPages - startPage + 1 }, (_, i) =>
+                      fetch(
+                        `/api/ModuleSales/Activity/FetchLog?${monthParams.toString().replace(/page=\d+/, `page=${startPage + i}`)}`
+                      )
+                    )
+                  );
+                  return batch.flatMap((r: any) => r.data ?? []);
+                };
+                monthLogs.push(...(await fetchMonthPages(2)));
+              }
+
+              allOlderLogs.push(...monthLogs);
+
+              // Move to the previous month
+              currentDate = new Date(currentDate.getFullYear(), currentDate.getMonth() - 1, 1);
+              monthCount++;
+
+              // Update state incrementally so the user sees progress
+              olderLogsRef.current = { key: scopeKey, logs: allOlderLogs, complete: false };
+              setPosts((prev) => dedupe([prev, allOlderLogs]));
+              cacheMerged(allOlderLogs);
             }
-            olderLogsRef.current = { key: scopeKey, logs: olderLogs, complete: true };
-            setPosts((prev) => dedupe([prev, olderLogs]));
-            cacheMerged(olderLogs);
+
+            olderLogsRef.current = { key: scopeKey, logs: allOlderLogs, complete: true };
+            setPosts((prev) => dedupe([prev, allOlderLogs]));
+            cacheMerged(allOlderLogs);
           } catch {
             /* silent — retried on the next refresh */
           } finally {

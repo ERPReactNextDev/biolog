@@ -101,18 +101,23 @@ function ActivityPlanner() {
   }, [attendanceOpen, salesVisitOpen, data.dialogOpen, navigateMeeting, siteVisitOpen]);
 
   /* Once the first paint is done, warm the lazy chunks in the background so
-     the first tap on Clock In / a meeting doesn't pay the fetch cost. */
+     the first tap on Clock In / a meeting doesn't pay the fetch cost. This
+     deliberately waits for the critical data fetches (/api/user + first logs
+     page) to settle — on a slow mobile connection these multi-hundred-KB
+     chunks would otherwise compete with the data the screen needs. */
+  const warmedRef = React.useRef(false);
   React.useEffect(() => {
-    if (!booted) return;
+    if (warmedRef.current || !booted || !data.userDetails || data.loading) return;
+    warmedRef.current = true;
     const t = setTimeout(() => {
       void import("@/components/CreateAttendance");
       void import("@/components/CreateSalesAttenance");
       void import("@/components/dashboard-dialog");
       void import("./mint/navigate-sheet");
       void import("@/components/camera");
-    }, 1500);
+    }, 2000);
     return () => clearTimeout(t);
-  }, [booted]);
+  }, [booted, data.userDetails, data.loading]);
 
   // Form state for the existing attendance dialogs (kept so their internal
   // photo / GPS / face flows continue to work unchanged).
@@ -142,9 +147,10 @@ function ActivityPlanner() {
   const onSalesFormChange = (field: string, value: any) =>
     setSalesForm((prev) => ({ ...prev, [field]: value }));
 
-  // Brief splash on first paint so the gradient header doesn't flash
+  // Brief splash so the gradient header doesn't flash — kept short because
+  // the session gate already showed its own splash on the way in.
   React.useEffect(() => {
-    const t = setTimeout(() => setBooted(true), 550);
+    const t = setTimeout(() => setBooted(true), 300);
     return () => clearTimeout(t);
   }, []);
 
@@ -166,26 +172,32 @@ function ActivityPlanner() {
 
   React.useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        const res = await fetch("/api/attendance/drawer", {
-          credentials: "include",
-          cache: "no-store",
-        });
-        if (!res.ok || cancelled) return;
-        const j = await res.json();
-        if (cancelled || !j?.drawer) return;
-        setDrawerCfg({
-          drawer: j.drawer === "sales" ? "sales" : "basic",
-          canLookupClients: j.canLookupClients !== false,
-        });
-      } catch {
-        /* Fall back to the role. drawerCfg stays null, so the per-render
-           fallback below keeps using the live role rather than a frozen seed. */
-      }
-    })();
+    /* Deferred — this only decides which attendance drawer opens, and it is
+       not needed for first paint. Firing it on mount just adds one more
+       request competing with the profile/log fetches on slow connections. */
+    const t = setTimeout(() => {
+      (async () => {
+        try {
+          const res = await fetch("/api/attendance/drawer", {
+            credentials: "include",
+            cache: "no-store",
+          });
+          if (!res.ok || cancelled) return;
+          const j = await res.json();
+          if (cancelled || !j?.drawer) return;
+          setDrawerCfg({
+            drawer: j.drawer === "sales" ? "sales" : "basic",
+            canLookupClients: j.canLookupClients !== false,
+          });
+        } catch {
+          /* Fall back to the role. drawerCfg stays null, so the per-render
+             fallback below keeps using the live role rather than a frozen seed. */
+        }
+      })();
+    }, 2500);
     return () => {
       cancelled = true;
+      clearTimeout(t);
     };
   }, []);
   const showFab = data.activeTab === "home" || data.activeTab === "calendar";
@@ -200,26 +212,29 @@ function ActivityPlanner() {
   React.useEffect(() => {
     if (data.activeTab !== "home") return;
     let cancelled = false;
-
-    (async () => {
-      try {
-        const res = await fetch("/api/group-visits?scope=feed", {
-          credentials: "include",
-          cache: "no-store",
-        });
-        if (!res.ok || cancelled) return;
-        const json = await res.json();
-        const n = (json.visits || []).filter(
-          (v: any) => v.canJoin && v.Status !== "Completed" && v.Status !== "Cancelled"
-        ).length;
-        if (!cancelled) setGvJoinable(n);
-      } catch {
-        /* decorative — ignore */
-      }
-    })();
+    /* Cosmetic badge — deferred so it doesn't compete with first-paint data. */
+    const t = setTimeout(() => {
+      (async () => {
+        try {
+          const res = await fetch("/api/group-visits?scope=feed", {
+            credentials: "include",
+            cache: "no-store",
+          });
+          if (!res.ok || cancelled) return;
+          const json = await res.json();
+          const n = (json.visits || []).filter(
+            (v: any) => v.canJoin && v.Status !== "Completed" && v.Status !== "Cancelled"
+          ).length;
+          if (!cancelled) setGvJoinable(n);
+        } catch {
+          /* decorative — ignore */
+        }
+      })();
+    }, 2500);
 
     return () => {
       cancelled = true;
+      clearTimeout(t);
     };
   }, [data.activeTab]);
 

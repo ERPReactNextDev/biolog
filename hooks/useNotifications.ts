@@ -70,16 +70,21 @@ export function useNotifications(referenceId: string | null | undefined) {
     setNotifications(loadStored(referenceId));
   }, [referenceId]);
 
-  // Subscribe to Supabase real-time ticket changes
+  // Subscribe to Supabase real-time ticket changes.
+  // Deferred a few seconds: the websocket handshake shouldn't compete with
+  // the profile/log fetches the first screen needs on a slow connection.
   useEffect(() => {
     if (!referenceId) return;
 
     // Clean up previous subscription
     if (channelRef.current) {
       supabase.removeChannel(channelRef.current);
+      channelRef.current = null;
     }
 
-    const channel = supabase
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    const t = setTimeout(() => {
+      channel = supabase
       .channel(`tickets:${referenceId}`)
       .on(
         "postgres_changes",
@@ -132,10 +137,13 @@ export function useNotifications(referenceId: string | null | undefined) {
       )
       .subscribe();
 
-    channelRef.current = channel;
+      channelRef.current = channel;
+    }, 2500);
 
     return () => {
-      supabase.removeChannel(channel);
+      clearTimeout(t);
+      if (channel) supabase.removeChannel(channel);
+      if (channelRef.current === channel) channelRef.current = null;
     };
   }, [referenceId, addNotification]);
 

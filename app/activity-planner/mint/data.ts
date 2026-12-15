@@ -300,21 +300,31 @@ export function useSystemSettings() {
 
   useEffect(() => {
     let cancelled = false;
+
+    const apply = (data: any) => {
+      if (cancelled || !data || data.type !== "global") return;
+      setSettings({
+        officeStartTime: data.officeStartTime || "08:00",
+        officeEndTime: data.officeEndTime || "17:00",
+        gracePeriod: data.gracePeriod || 15,
+        themeColor: data.themeColor || "mint",
+        logoUrl: data.logoUrl || "",
+        announcement: data.announcement || "",
+      });
+    };
+
+    /* The login screen already caches this response — paint from it
+       immediately instead of holding defaults until the fetch lands. */
+    try {
+      const raw = localStorage.getItem("acculog_settings_cache");
+      if (raw) apply(JSON.parse(raw));
+    } catch {
+      /* corrupted cache — defaults stay */
+    }
+
     fetch("/api/admin/settings")
       .then((r) => r.json())
-      .then((data) => {
-        if (cancelled) return;
-        if (data && data.type === "global") {
-          setSettings({
-            officeStartTime: data.officeStartTime || "08:00",
-            officeEndTime: data.officeEndTime || "17:00",
-            gracePeriod: data.gracePeriod || 15,
-            themeColor: data.themeColor || "mint",
-            logoUrl: data.logoUrl || "",
-            announcement: data.announcement || "",
-          });
-        }
-      })
+      .then(apply)
       .catch(() => {
         /* keep defaults — field device may be offline */
       });
@@ -578,24 +588,59 @@ export function useActivityData() {
     };
   }, [queryUserId, router]);
 
-  // ── Activity logs: cached first, then paginated parallel fetch ───────────
+  // ── Activity logs: cached first, recent window, then background backfill ──
+  /* History older than the recent window is fetched ONCE per session in the
+     background. Kept in a ref (keyed by user) so Clock In/Out refreshes don't
+     re-download the entire tasklog table every time. */
+  const olderLogsRef = useRef<{ key: string; logs: ActivityLog[]; complete: boolean } | null>(null);
+  const olderBusyRef = useRef(false);
+
   const fetchAccountAction = useCallback(async () => {
     if (!userDetails) return;
     setLoading(true);
+
+    const customRange = dateCreatedFilterRange?.from
+      ? {
+          startDate: dateCreatedFilterRange.from.toISOString(),
+          endDate: (dateCreatedFilterRange.to ?? dateCreatedFilterRange.from).toISOString(),
+        }
+      : null;
+
+    /* First paint only needs recent history: this month, last month and the
+       "Last 30 Days" report preset all fit inside ~62 days. Everything older
+       streams in via the background backfill below — for an admin whose
+       tasklog spans years this is the difference between one page and
+       dozens of parallel requests on a phone connection. */
+    const RECENT_WINDOW_MS = 62 * 24 * 60 * 60 * 1000;
+    const recentStartISO = customRange
+      ? undefined
+      : new Date(Date.now() - RECENT_WINDOW_MS).toISOString();
+    const scopeKey = `${userDetails.Role}|${userDetails.ReferenceID}|${userDetails.UserId}`;
 
     try {
       const { getCachedLogs } = await import("@/lib/offline-logs-cache");
       const cached = await getCachedLogs();
       if (cached.length > 0) {
-        setPosts(cached as unknown as ActivityLog[]);
+        const cachedLogs = cached as unknown as ActivityLog[];
+        setPosts(cachedLogs);
         setLoading(false);
+        /* Seed the older-logs ref from the cache so Phase A doesn't wipe
+           history the cache already had — but mark it incomplete so the
+           backfill still runs and replaces it with the full set. */
+        const cutoff = Date.now() - RECENT_WINDOW_MS;
+        const oldOnes = cachedLogs.filter(
+          (l) => new Date(l.date_created).getTime() < cutoff
+        );
+        if (oldOnes.length > 0 && olderLogsRef.current?.key !== scopeKey) {
+          olderLogsRef.current = { key: scopeKey, logs: oldOnes, complete: false };
+        }
       }
     } catch {
       /* silent */
     }
 
     try {
-      const buildParams = (page: number) => {
+      const buildParams = (page: number, extra?: { startDate?: string; endDate?: string }) => {
         const params = new URLSearchParams();
         params.append("page", page.toString());
         params.append("limit", "500");
@@ -603,15 +648,48 @@ export function useActivityData() {
         if (userDetails.Role !== "SuperAdmin" && userDetails.Role !== "Human Resources") {
           params.append("referenceID", userDetails.ReferenceID);
         }
-        if (dateCreatedFilterRange?.from) {
-          params.append("startDate", dateCreatedFilterRange.from.toISOString());
-          params.append(
-            "endDate",
-            (dateCreatedFilterRange.to ?? dateCreatedFilterRange.from).toISOString()
-          );
-        }
+        const sd = extra?.startDate ?? customRange?.startDate ?? recentStartISO;
+        const ed = extra?.endDate ?? customRange?.endDate;
+        if (sd) params.append("startDate", sd);
+        if (ed) params.append("endDate", ed);
         return params;
       };
+
+      const fetchPage = (qs: string) =>
+        fetch(`/api/ModuleSales/Activity/FetchLog?${qs}`)
+          .then((r) => (r.ok ? r.json() : { data: [] }))
+          .catch(() => ({ data: [] }));
+
+      /* Pages 2..N at low concurrency — firing every page at once saturates a
+         phone connection and starves the requests the screen still needs. */
+      const fetchRemaining = async (totalPages: number, qsFor: (p: number) => string) => {
+        const out: ActivityLog[] = [];
+        const CONC = 3;
+        for (let p = 2; p <= totalPages; p += CONC) {
+          const batch = await Promise.all(
+            Array.from({ length: Math.min(CONC, totalPages - p + 1) }, (_, i) =>
+              fetchPage(qsFor(p + i))
+            )
+          );
+          batch.forEach((d: any) => out.push(...((d.data ?? []) as ActivityLog[])));
+        }
+        return out;
+      };
+
+      const dedupe = (lists: ActivityLog[][]) => {
+        const seen = new Set<string>();
+        const out: ActivityLog[] = [];
+        for (const list of lists)
+          for (const l of list) {
+            const k = l._id ?? `${l.ReferenceID}|${l.date_created}|${l.Status}|${l.Type}`;
+            if (seen.has(k)) continue;
+            seen.add(k);
+            out.push(l);
+          }
+        return out;
+      };
+
+      const older = olderLogsRef.current?.key === scopeKey ? olderLogsRef.current.logs : [];
 
       const firstRes = await fetch(
         `/api/ModuleSales/Activity/FetchLog?${buildParams(1).toString()}`
@@ -619,29 +697,54 @@ export function useActivityData() {
       if (!firstRes.ok) throw new Error("Failed to fetch logs");
       const firstData = await firstRes.json();
       const totalPages: number = firstData.pagination?.totalPages ?? 1;
-      let allLogs: ActivityLog[] = firstData.data ?? [];
+      let recentLogs: ActivityLog[] = firstData.data ?? [];
 
-      setPosts(allLogs);
+      setPosts(dedupe([recentLogs, older]));
       setLoading(false);
 
       if (totalPages > 1) {
-        const remaining = await Promise.all(
-          Array.from({ length: totalPages - 1 }, (_, i) =>
-            fetch(`/api/ModuleSales/Activity/FetchLog?${buildParams(i + 2).toString()}`)
-              .then((r) => (r.ok ? r.json() : { data: [] }))
-              .catch(() => ({ data: [] }))
-          )
-        );
-        allLogs = remaining.reduce<ActivityLog[]>(
-          (acc, d) => acc.concat((d.data ?? []) as ActivityLog[]),
-          allLogs
-        );
-        setPosts(allLogs);
+        const rest = await fetchRemaining(totalPages, (p) => buildParams(p).toString());
+        recentLogs = recentLogs.concat(rest);
+        setPosts(dedupe([recentLogs, older]));
       }
 
-      import("@/lib/offline-logs-cache")
-        .then(({ cacheLogs }) => cacheLogs(allLogs as any))
-        .catch(() => {});
+      const cacheMerged = (extra: ActivityLog[] = []) =>
+        import("@/lib/offline-logs-cache")
+          .then(({ cacheLogs }) => cacheLogs(dedupe([recentLogs, older, extra]) as any))
+          .catch(() => {});
+      cacheMerged();
+
+      /* ── Phase B: everything older than the window, in the background ── */
+      const olderDone =
+        olderLogsRef.current?.key === scopeKey && olderLogsRef.current.complete;
+      if (!customRange && recentStartISO && !olderDone && !olderBusyRef.current) {
+        olderBusyRef.current = true;
+        (async () => {
+          try {
+            const olderParams = (p: number) => {
+              const params = buildParams(p);
+              params.delete("startDate");
+              params.append("endDate", recentStartISO);
+              return params.toString();
+            };
+            const oFirstRes = await fetch(`/api/ModuleSales/Activity/FetchLog?${olderParams(1)}`);
+            if (!oFirstRes.ok) return;
+            const oFirst = await oFirstRes.json();
+            const oTotal: number = oFirst.pagination?.totalPages ?? 1;
+            let olderLogs: ActivityLog[] = oFirst.data ?? [];
+            if (oTotal > 1) {
+              olderLogs = olderLogs.concat(await fetchRemaining(oTotal, olderParams));
+            }
+            olderLogsRef.current = { key: scopeKey, logs: olderLogs, complete: true };
+            setPosts((prev) => dedupe([prev, olderLogs]));
+            cacheMerged(olderLogs);
+          } catch {
+            /* silent — retried on the next refresh */
+          } finally {
+            olderBusyRef.current = false;
+          }
+        })();
+      }
     } catch {
       setPosts((prev) => (prev.length > 0 ? prev : []));
     } finally {
@@ -682,20 +785,30 @@ export function useActivityData() {
     );
 
   // ── Push notifications ───────────────────────────────────────────────────
+  // Deferred: the firebase/messaging chunk is heavy, and on a slow connection
+  // it would compete with the profile/log fetches the first screen needs.
   useEffect(() => {
     if (!userDetails?.UserId) return;
     if (!appPrefs.pushNotifications) return;
-    import("@/lib/push-notifications")
-      .then(({ initPushNotifications, onForegroundMessage }) => {
-        initPushNotifications(userDetails.UserId).catch(() => {});
-        const unsub = onForegroundMessage(({ title, body }) => {
-          toast.info(`${title}: ${body}`, { duration: 6000 });
-          playNotificationSound();
-          if (appPrefs.notificationVibrate) haptic("warning");
-        });
-        return unsub;
-      })
-      .catch(() => {});
+
+    let unsub: (() => void) | undefined;
+    const t = setTimeout(() => {
+      import("@/lib/push-notifications")
+        .then(({ initPushNotifications, onForegroundMessage }) => {
+          initPushNotifications(userDetails.UserId).catch(() => {});
+          unsub = onForegroundMessage(({ title, body }) => {
+            toast.info(`${title}: ${body}`, { duration: 6000 });
+            playNotificationSound();
+            if (appPrefs.notificationVibrate) haptic("warning");
+          }) as unknown as () => void;
+        })
+        .catch(() => {});
+    }, 3000);
+
+    return () => {
+      clearTimeout(t);
+      unsub?.();
+    };
   }, [userDetails?.UserId, appPrefs.pushNotifications, appPrefs.notificationVibrate]);
 
   const prevNotifCount = useRef(0);

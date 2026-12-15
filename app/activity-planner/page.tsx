@@ -138,14 +138,21 @@ function ActivityPlanner() {
   // contact_person, …) survive the round trip through CreateSalesAttendance.
   type SalesForm = typeof emptyForm & Record<string, any>;
   const [salesForm, setSalesForm] = useState<SalesForm>(emptyForm);
+  /* CreateAttendance (standard clock in/out) needs its own live form state —
+     it was wired to a static emptyForm + no-op handlers, so tapping Clock In /
+     Clock Out never changed Status and the submit could never enable. */
+  const [attendanceForm, setAttendanceForm] = useState<any>(emptyForm);
 
   // Re-seed identity fields whenever the profile resolves
   React.useEffect(() => {
-    setSalesForm((prev) => ({ ...prev, ...emptyForm }));
+    setSalesForm((prev: any) => ({ ...prev, ...emptyForm }));
+    setAttendanceForm((prev: any) => ({ ...prev, ...emptyForm }));
   }, [emptyForm]);
 
   const onSalesFormChange = (field: string, value: any) =>
     setSalesForm((prev) => ({ ...prev, [field]: value }));
+  const onAttendanceFormChange = (field: string, value: any) =>
+    setAttendanceForm((prev: any) => ({ ...prev, [field]: value }));
 
   // Brief splash so the gradient header doesn't flash — kept short because
   // the session gate already showed its own splash on the way in.
@@ -443,7 +450,6 @@ function ActivityPlanner() {
           if (t === "profile") data.markNotifsRead();
         }}
         onFab={openFab}
-        fabDisabled={activeNavIds.size > 0}
       />
 
       {/* ── Clock In / Clock Out drawer (photo + location only) ────────────── */}
@@ -488,8 +494,8 @@ function ActivityPlanner() {
       <CreateAttendance
         open={attendanceOpen}
         onOpenChangeAction={setAttendanceOpen}
-        formData={emptyForm}
-        onChangeAction={() => {}}
+        formData={attendanceForm}
+        onChangeAction={onAttendanceFormChange}
         userDetails={{
           ReferenceID: data.userDetails?.ReferenceID ?? "",
           Email: data.userDetails?.Email ?? "",
@@ -499,7 +505,7 @@ function ActivityPlanner() {
           faceVerificationEnabled: data.userDetails?.faceVerificationEnabled,
         } as any}
         fetchAccountAction={data.refresh}
-        setFormAction={() => {}}
+        setFormAction={setAttendanceForm}
       />
       )}
 

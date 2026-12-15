@@ -404,8 +404,24 @@ export default async function addActivityLog(
       }
     }
 
-    /* ── Insert to Neon (TASKFLOW_DB) if it's a New Client ── */
-    if (type_client === "New Client" && sql) {
+    /* ── Insert to Neon (TASKFLOW_DB) — new client registration only ──
+       The accounts table is the customer database: a row here means "a new
+       client was registered from a site visit". It must NOT fire for:
+         - Clock In / Clock Out (Type "On Field" or anything else)
+         - Time Out (Logout) — the client was already registered on Time In
+         - Existing Client visits — that account already exists
+         - Empty submissions — no company name means nothing to register
+       type_client alone is not enough: the sales sheet sends it on every
+       submit, including Logouts, which is how junk "New Client" rows were
+       landing in the customer DB. */
+    const isNewClientRegistration =
+      Type.trim() === "Client Visit" &&
+      type_client === "New Client" &&
+      actualStatus === "Login" &&
+      typeof effectiveSiteVisitAccount === "string" &&
+      effectiveSiteVisitAccount.trim().length > 0;
+
+    if (isNewClientRegistration && sql) {
       try {
         const accountRef = generateAccountRef();
         await sql`

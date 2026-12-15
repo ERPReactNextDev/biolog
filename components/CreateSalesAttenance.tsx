@@ -631,7 +631,9 @@ export default function CreateSalesAttendance({
       Longitude: fix?.lng ?? null,
       FaceData:  faceData,
       manager:   userDetails.Manager, // Pass manager from userDetails
-      type_client: clientTab, // Use clientTab instead of clientType
+      /* Client type only matters when the visit is being STARTED — a Logout
+         must never look like a new-client registration to AddLog. */
+      type_client: formData.Status === "Login" ? clientTab : undefined,
       /* What the fix was. GeoFlag is not sent — the server derives it from
          its own fence lookup, so a tampered client cannot mark itself clean. */
       GeoAccuracyM: geo.accuracyM,

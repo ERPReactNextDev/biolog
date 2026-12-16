@@ -74,7 +74,7 @@ export default function CreateAttendance({
   const [lastStatus, setLastStatus] = useState<"Login" | "Logout" | null>(null);
   const [lastTime, setLastTime] = useState<string | null>(null);
 
-  const onLocationResolved = useCallback(() => setFixReady(true), []);
+  const onLocationResolved = useCallback((_fix: any, _addr: string) => setFixReady(true), []);
 
   // Reset state when dialog opens
   useEffect(() => {

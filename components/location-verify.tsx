@@ -156,6 +156,10 @@ const LocationVerify = forwardRef<LocationVerifyHandle, LocationVerifyProps>(
         detect(true); // Force redetect when site changes
       } else if (!fixRef.current || !addressRef.current) {
         detect(false); // Only detect if we don't have a location yet
+      } else {
+        // Already have a valid fix from a previous open — notify the parent
+        // so its fixReady flag is restored without re-detecting.
+        onResolved(fixRef.current, addressRef.current);
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [open]);

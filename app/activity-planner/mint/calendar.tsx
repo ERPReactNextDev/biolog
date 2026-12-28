@@ -38,12 +38,7 @@ import {
 type Filter = "All" | "Login" | "Logout" | "Site Visit" | "Meeting";
 
 const FILTERS: Filter[] = ["All", "Login", "Logout", "Site Visit", "Meeting"];
-const WEEKDAYS = ["M", "T", "W", "T", "F", "S", "S"];
-
-/** Monday-first column index. */
-function mondayIndex(d: Date) {
-  return (d.getDay() + 6) % 7;
-}
+const WEEKDAYS = ["S", "M", "T", "W", "T", "F", "S"];
 
 function matchesFilter(item: ActivityLog | Meeting, filter: Filter): boolean {
   if (filter === "All") return true;
@@ -77,7 +72,13 @@ export function CalendarScreen({
     () => calendarDays.filter((d) => d.getMonth() === currentMonth.getMonth()),
     [calendarDays, currentMonth]
   );
-  const leading = useMemo(() => mondayIndex(calendarDays[0]), [calendarDays]);
+  // Sunday-first leading cells: offset of the 1st of the month within the
+  // S,M,T,W,T,F,S grid. calendarDays[0] may be a previous-month day, so
+  // compute from the month's first day directly.
+  const leading = useMemo(
+    () => new Date(currentMonth.getFullYear(), currentMonth.getMonth(), 1).getDay(),
+    [currentMonth]
+  );
 
   const selectedItems = useMemo(() => {
     const items = calendarGroupedByDate[selectedKey] || [];

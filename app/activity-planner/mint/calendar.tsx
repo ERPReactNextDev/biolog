@@ -34,6 +34,7 @@ import {
   type ActivityLog,
   type Meeting,
 } from "./data";
+import { phHolidayFor } from "./holidays";
 
 type Filter = "All" | "Login" | "Logout" | "Site Visit" | "Meeting";
 
@@ -98,6 +99,7 @@ export function CalendarScreen({
 
   const selectedLabel = formatFullDate(selectedDate);
   const isToday = selectedKey === todayKey;
+  const selectedHoliday = phHolidayFor(selectedKey);
 
   return (
     <div className="flex flex-col h-full bg-[var(--bg)]">
@@ -170,6 +172,7 @@ export function CalendarScreen({
 
             {daysInMonth.map((day) => {
               const key = toDateKey(day);
+              const holiday = phHolidayFor(key);
               const items = calendarGroupedByDate[key] || [];
               const inMonth = day.getMonth() === currentMonth.getMonth();
               const weekend = day.getDay() === 0 || day.getDay() === 6;
@@ -198,8 +201,8 @@ export function CalendarScreen({
                     }
                   }}
                   aria-label={`${day.getDate()} ${day.toLocaleString("en-US", { month: "long" })}${
-                    items.length ? `, ${items.length} records` : ""
-                  }`}
+                    holiday ? `, ${holiday.name} (holiday)` : ""
+                  }${items.length ? `, ${items.length} records` : ""}`}
                   aria-pressed={isSelected}
                   className={cx(
                     "relative rounded-[13px] py-1.5 min-h-[52px] flex flex-col items-center justify-center transition-all active:scale-95",
@@ -211,7 +214,7 @@ export function CalendarScreen({
                 >
                   <span
                     className={cx(
-                      "mint-num text-[13px] font-black leading-none",
+                      "mint-num text-[13px] font-black leading-none flex items-center gap-1",
                       isSelected
                         ? "text-white"
                         : weekend
@@ -219,6 +222,15 @@ export function CalendarScreen({
                           : "text-[var(--text)]"
                     )}
                   >
+                    {holiday && (
+                      <span
+                        className={cx(
+                          "w-1.5 h-1.5 rounded-full shrink-0",
+                          isSelected ? "bg-amber-300" : "bg-red-500"
+                        )}
+                        title={holiday.name}
+                      />
+                    )}
                     {day.getDate()}
                   </span>
                   <span className="text-[8px] font-black uppercase leading-none mt-0.5">
@@ -271,6 +283,7 @@ export function CalendarScreen({
               { c: "var(--mint)", l: "Present" },
               { c: "var(--clay)", l: "Visit" },
               { c: "var(--info)", l: "Meeting" },
+              { c: "#ef4444", l: "Holiday" },
             ].map((x) => (
               <span key={x.l} className="flex items-center gap-1.5">
                 <span className="w-1.5 h-1.5 rounded-full" style={{ background: x.c }} />
@@ -296,6 +309,11 @@ export function CalendarScreen({
             <p className="text-[15px] font-extrabold text-[var(--text)] mt-0.5">
               {selectedLabel}
             </p>
+            {selectedHoliday && (
+              <p className="text-[11px] font-bold text-red-600 mt-0.5">
+                {selectedHoliday.name} · {selectedHoliday.type === "regular" ? "Regular Holiday" : "Special Non-Working Day"}
+              </p>
+            )}
           </div>
           {isToday && <Pill tone="mint" dot>Today</Pill>}
         </div>
